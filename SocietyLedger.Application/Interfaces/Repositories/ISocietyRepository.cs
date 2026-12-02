@@ -26,6 +26,10 @@ namespace SocietyLedger.Application.Interfaces.Repositories
         /// </summary>
         Task<Society?> GetByIdAsync(long id);
 
+        /// <summary>Updates the editable society profile fields and returns the saved society.</summary>
+        Task<Society?> UpdateProfileAsync(Guid publicId, string name, string? address, string? city,
+            string? state, string? country, string? pincode);
+
         /// <summary>
         /// Persists any pending changes in the underlying context.
         /// </summary>

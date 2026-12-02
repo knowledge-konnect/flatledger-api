@@ -24,10 +24,12 @@ namespace SocietyLedger.Infrastructure.Services
             {
                 Id = p.Id,
                 Name = p.Name,
+                Price = p.Price,
                 MonthlyAmount = p.MonthlyAmount,
                 Currency = p.Currency,
                 IsActive = p.IsActive,
-                CreatedAt = p.CreatedAt
+                CreatedAt = p.CreatedAt,
+                DurationMonths = p.DurationMonths
             });
         }
 
@@ -41,10 +43,12 @@ namespace SocietyLedger.Infrastructure.Services
             {
                 Id = plan.Id,
                 Name = plan.Name,
+                Price = plan.Price,
                 MonthlyAmount = plan.MonthlyAmount,
                 Currency = plan.Currency,
                 IsActive = plan.IsActive,
-                CreatedAt = plan.CreatedAt
+                CreatedAt = plan.CreatedAt,
+                DurationMonths = plan.DurationMonths
             };
         }
     }

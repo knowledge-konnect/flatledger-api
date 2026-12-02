@@ -7,6 +7,6 @@ namespace SocietyLedger.Application.Interfaces.Services
         Task<SubscriptionStatusResponse> GetSubscriptionStatusAsync(long userId);
         Task<SubscribeResponse> SubscribeAsync(long userId, SubscribeRequest request);
         Task CancelSubscriptionAsync(long userId, CancelSubscriptionRequest request);
-        Task CreateTrialSubscriptionAsync(long userId);
+        Task CreateTrialSubscriptionAsync(long userId, Guid? planId = null);
     }
 }

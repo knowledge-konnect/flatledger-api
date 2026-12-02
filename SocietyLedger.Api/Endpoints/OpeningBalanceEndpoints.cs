@@ -66,6 +66,55 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(401)
             .Produces<ErrorResponse>(500);
 
+            app.MapPost("/confirm-none", [Authorize]
+            async (IOpeningBalanceService openingBalanceService, IUserRepository userRepository, HttpContext ctx) =>
+            {
+                var userId = ctx.GetUserId();
+                if (userId == 0)
+                    return Results.Json(ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "Invalid or missing authentication token", ctx.TraceIdentifier), statusCode: 401);
+                if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
+                    return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
+
+                var user = await userRepository.GetByIdAsync(userId);
+                if (user == null || !user.IsActive)
+                    return Results.Json(ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "User not found or inactive", ctx.TraceIdentifier), statusCode: 401);
+
+                await openingBalanceService.ConfirmNoBalancesAsync(user.SocietyId);
+                return Results.Ok(ApiResponse<EmptyResponse>.Success(new EmptyResponse(), "No opening balances confirmed"));
+            })
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("ConfirmNoOpeningBalances")
+            .Produces<ApiResponse<EmptyResponse>>(200)
+            .Produces<ErrorResponse>(401)
+            .Produces<ErrorResponse>(403)
+            .Produces<ErrorResponse>(409);
+
+            app.MapDelete("/confirm-none", [Authorize]
+            async (IOpeningBalanceService openingBalanceService, IUserRepository userRepository, HttpContext ctx) =>
+            {
+                var userId = ctx.GetUserId();
+                if (userId == 0)
+                    return Results.Json(ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "Invalid or missing authentication token", ctx.TraceIdentifier), statusCode: 401);
+                if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
+                    return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
+
+                var user = await userRepository.GetByIdAsync(userId);
+                if (user == null || !user.IsActive)
+                    return Results.Json(ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "User not found or inactive", ctx.TraceIdentifier), statusCode: 401);
+
+                await openingBalanceService.UndoNoBalancesConfirmationAsync(user.SocietyId);
+                return Results.Ok(ApiResponse<EmptyResponse>.Success(new EmptyResponse(), "No-balances confirmation removed"));
+            })
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("UndoNoOpeningBalancesConfirmation")
+            .Produces<ApiResponse<EmptyResponse>>(200)
+            .Produces<ErrorResponse>(401)
+            .Produces<ErrorResponse>(403);
+
             // Get opening balance summary
             app.MapGet("/summary",
                 [Authorize]

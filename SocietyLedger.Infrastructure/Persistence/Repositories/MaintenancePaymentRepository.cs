@@ -36,6 +36,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         {
             var query = _db.maintenance_payments
                 .ForSociety(societyId)
+                .Where(mp => mp.reversed_at == null)
                 .AsQueryable();
 
             if (!string.IsNullOrWhiteSpace(period)
@@ -52,6 +53,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 .Select(mp => new MaintenancePaymentEntity
                 {
                     PublicId = mp.public_id,
+                    ReceiptId = mp.receipt_id,
                     SocietyId = mp.society_id,
                     SocietyPublicId = mp.society != null ? mp.society.public_id : Guid.Empty,
                     FlatPublicId = mp.flat != null ? mp.flat.public_id : Guid.Empty,
@@ -69,11 +71,17 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                     BillPublicId = mp.bill != null ? mp.bill.public_id : null,
                     Period = mp.bill != null ? mp.bill.period : mp.payment_date.ToString("yyyy-MM"),
                     OutstandingAfterPayment = mp.outstanding_after_payment
+                    ,ReversedAt = mp.reversed_at,
+                    ReversedBy = mp.reversed_by,
+                    ReversalReason = mp.reversal_reason
                 })
                 .AsNoTracking()
                 .ToListAsync();
 
-            return payments;
+            var receiptTotals = payments
+                .GroupBy(p => p.ReceiptId ?? p.PublicId)
+                .ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
+            return payments.Select(p => p with { CashReceived = receiptTotals[p.ReceiptId ?? p.PublicId] });
         }
 
         public async Task<IEnumerable<MaintenancePaymentEntity>> GetByFlatPublicIdAsync(Guid flatPublicId)
@@ -84,12 +92,16 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 .Include(mp => mp.recorded_byNavigation)
                 .Include(mp => mp.society)
                 .Include(mp => mp.bill)
-                .Where(mp => mp.flat!.public_id == flatPublicId && !mp.is_deleted)
+                .Where(mp => mp.flat!.public_id == flatPublicId && !mp.is_deleted && mp.reversed_at == null)
                 .OrderByDescending(mp => mp.payment_date)
                 .AsNoTracking()
                 .ToListAsync();
 
-            return payments.Select(MapToDto);
+            var mapped = payments.Select(MapToDto).ToList();
+            var receiptTotals = mapped
+                .GroupBy(p => p.ReceiptId ?? p.PublicId)
+                .ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
+            return mapped.Select(p => p with { CashReceived = receiptTotals[p.ReceiptId ?? p.PublicId] });
         }
 
         public async Task<MaintenancePaymentEntity> CreateAsync(MaintenancePaymentEntity payment)
@@ -155,6 +167,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             var paymentDto = new MaintenancePaymentEntity
             {
                 PublicId = payment.public_id,
+                ReceiptId = payment.receipt_id,
                 SocietyId = payment.society_id,
                 FlatPublicId = Guid.Empty, // Will be loaded if needed
                 Amount = payment.amount,
@@ -216,6 +229,9 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 BillPublicId = payment.bill?.public_id,
                 Period = payment.bill?.period,
                 OutstandingAfterPayment = payment.outstanding_after_payment
+                ,ReversedAt = payment.reversed_at,
+                ReversedBy = payment.reversed_by,
+                ReversalReason = payment.reversal_reason
             };
         }
     }

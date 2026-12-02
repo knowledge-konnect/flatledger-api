@@ -17,7 +17,11 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         string?  ReferenceNumber,
         string?  ReceiptUrl,
         string?  Notes,
-        string?  IdempotencyKey = null
+        string?  IdempotencyKey = null,
+        IReadOnlyList<MaintenancePaymentAllocationRequest>? Allocations = null,
+        IReadOnlyList<MaintenancePaymentAdjustmentAllocationRequest>? OpeningBalanceAllocations = null,
+        decimal? AdvanceAmount = null,
+        string? Category = null
     );
 
     /// <summary>
@@ -32,7 +36,11 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         string   PaymentModeCode,
         string?  ReferenceNumber,
         string?  ReceiptUrl,
-        string?  Notes
+        string?  Notes,
+        IReadOnlyList<MaintenancePaymentAllocationRequest>? Allocations = null,
+        IReadOnlyList<MaintenancePaymentAdjustmentAllocationRequest>? OpeningBalanceAllocations = null,
+        decimal? AdvanceAmount = null,
+        string? Category = null
     );
 
     /// <summary>
@@ -45,6 +53,18 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         string?   ReferenceNumber,
         string?   ReceiptUrl,
         string?   Notes
+    );
+
+    /// <summary>Explicit bill allocation requested for a single receipt.</summary>
+    public record MaintenancePaymentAllocationRequest(
+        Guid BillPublicId,
+        decimal Amount
+    );
+
+    /// <summary>Explicit opening-balance allocation requested for a single receipt.</summary>
+    public record MaintenancePaymentAdjustmentAllocationRequest(
+        Guid AdjustmentPublicId,
+        decimal Amount
     );
 
     // =========================================================================
@@ -63,17 +83,23 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
     {
         // Identity — populated on reads; null on the create/allocate response
         public Guid?     PublicId        { get; init; }
+        public Guid?     ReceiptId       { get; init; }
         public Guid?     SocietyPublicId { get; init; }
         public Guid?     FlatPublicId    { get; init; }
         public string?   FlatNumber      { get; init; }
 
         // Payment details
         public decimal?  Amount          { get; init; }
+        public decimal   CashReceived    { get; init; }
         public DateTime? PaymentDate     { get; init; }
         public string?   PaymentModeName { get; init; }
         public string?   ReferenceNumber { get; init; }
         public string?   ReceiptUrl      { get; init; }
         public string?   Notes           { get; init; }
+        public string?   Category        { get; init; }
+        public DateTime? ReversedAt     { get; init; }
+        public long?     ReversedBy     { get; init; }
+        public string?   ReversalReason { get; init; }
         public string?   RecordedByName  { get; init; }
         public DateTime? CreatedAt       { get; init; }
 
@@ -81,6 +107,7 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         public decimal                           TotalPaid        { get; init; }
         public List<MaintenancePaymentAllocation> Allocations     { get; init; } = [];
         public decimal                           RemainingAdvance { get; init; }
+        public bool                              IsReversed       { get; init; }
         /// <summary>
         /// Informational message when all dues are already settled and the payment
         /// was recorded as advance credit, or any other notable allocation outcome.
@@ -158,11 +185,16 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
     public record MaintenancePaymentEntity
     {
         public Guid     PublicId        { get; init; }
+        public Guid?    ReceiptId       { get; init; }
         public long     SocietyId       { get; init; }
         public Guid     SocietyPublicId { get; init; }
         public Guid     FlatPublicId    { get; init; }
         public string?  FlatNumber      { get; init; }
         public decimal  Amount          { get; init; }
+        public decimal  CashReceived    { get; init; }
+        public DateTime? ReversedAt    { get; init; }
+        public long?    ReversedBy     { get; init; }
+        public string?  ReversalReason { get; init; }
         public DateTime PaymentDate     { get; init; }
         public short    PaymentModeId   { get; init; }
         public string?  PaymentModeName { get; init; }

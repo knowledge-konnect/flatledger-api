@@ -18,6 +18,10 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         public async Task CreateAsync(SubscriptionEvent subscriptionEvent)
         {
             var efEvent = subscriptionEvent.ToEntity();
+            efEvent.society_id = await _db.users
+                .Where(u => u.id == subscriptionEvent.UserId)
+                .Select(u => u.society_id)
+                .SingleAsync();
             efEvent.created_at = DateTime.UtcNow;
             _db.subscription_events.Add(efEvent);
             await _db.SaveChangesAsync();

@@ -420,6 +420,8 @@ public partial class AppDbContext : DbContext
         {
             entity.HasKey(e => e.id).HasName("maintenance_payments_pkey");
 
+            entity.HasIndex(e => new { e.society_id, e.receipt_id }, "idx_maintenance_receipt");
+
             entity.HasIndex(e => new { e.society_id, e.payment_date }, "idx_mp_society_date_not_deleted")
                 .IsDescending(false, true)
                 .HasFilter("(NOT is_deleted)");
@@ -432,6 +434,7 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.created_at).HasDefaultValueSql("now()");
             entity.Property(e => e.is_deleted).HasDefaultValue(false);
             entity.Property(e => e.public_id).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(e => e.receipt_id).HasDefaultValueSql("gen_random_uuid()");
 
             entity.HasOne(d => d.adjustment).WithMany(p => p.maintenance_payments)
                 .OnDelete(DeleteBehavior.SetNull)
@@ -448,6 +451,8 @@ public partial class AppDbContext : DbContext
                 .HasConstraintName("fk_maintenance_payment_mode");
 
             entity.HasOne(d => d.recorded_byNavigation).WithMany(p => p.maintenance_payments).HasConstraintName("fk_maintenance_recorded_by");
+
+            entity.HasOne(d => d.reversed_byNavigation).WithMany().HasConstraintName("fk_maintenance_reversed_by");
 
             entity.HasOne(d => d.society).WithMany(p => p.maintenance_payments).HasConstraintName("fk_maintenance_society");
         });
@@ -603,6 +608,7 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.default_maintenance_cycle).HasDefaultValueSql("'monthly'::text");
             entity.Property(e => e.is_deleted).HasDefaultValue(false);
             entity.Property(e => e.onboarding_date).HasDefaultValueSql("CURRENT_DATE");
+            entity.Property(e => e.opening_balance_confirmed_none).HasDefaultValue(false);
             entity.Property(e => e.public_id).HasDefaultValueSql("gen_random_uuid()");
             entity.Property(e => e.settings).HasDefaultValueSql("'{}'::jsonb");
             entity.Property(e => e.updated_at).HasDefaultValueSql("now()");
@@ -650,6 +656,8 @@ public partial class AppDbContext : DbContext
                 .HasConstraintName("subscriptions_plan_id_fkey");
 
             entity.HasOne(d => d.user).WithMany(p => p.subscriptions).HasConstraintName("subscriptions_user_id_fkey");
+            entity.HasOne<society>().WithMany().HasForeignKey(e => e.society_id)
+                .HasConstraintName("subscriptions_society_id_fkey");
         });
 
         modelBuilder.Entity<subscription_event>(entity =>
@@ -664,6 +672,8 @@ public partial class AppDbContext : DbContext
                 .HasConstraintName("subscription_events_subscription_id_fkey");
 
             entity.HasOne(d => d.user).WithMany(p => p.subscription_events).HasConstraintName("subscription_events_user_id_fkey");
+            entity.HasOne<society>().WithMany().HasForeignKey(e => e.society_id)
+                .HasConstraintName("subscription_events_society_id_fkey");
         });
 
         modelBuilder.Entity<user>(entity =>

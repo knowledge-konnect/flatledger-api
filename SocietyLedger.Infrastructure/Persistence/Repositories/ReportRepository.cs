@@ -72,10 +72,9 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             // Two independent read-only queries — run on separate connections so they
             // execute genuinely in parallel without blocking each other.
             await using var dataConn  = (NpgsqlConnection)_connectionFactory.CreateConnection();
-            await using var countConn = (NpgsqlConnection)_connectionFactory.CreateConnection();
 
             // Open both connections concurrently to minimise connection-acquisition latency.
-            await Task.WhenAll(dataConn.OpenAsync(ct), countConn.OpenAsync(ct));
+            await dataConn.OpenAsync(ct);
 
             const string dataSql =
                 "SELECT * FROM public.get_maintenance_payment_register(" +

@@ -6,8 +6,10 @@ using Serilog;
 using SocietyLedger.Api.Extensions;
 using SocietyLedger.Api.Filters;
 using SocietyLedger.Application.DTOs.MaintenanceConfig;
+using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
+using SocietyLedger.Infrastructure.Services.Common;
 using SocietyLedger.Shared;
 using Swashbuckle.AspNetCore.Annotations;
 
@@ -22,6 +24,86 @@ namespace SocietyLedger.Api.Endpoints
         public static void MapSocietyRoutes(this RouteGroupBuilder app, string groupName, ApiVersionSet versionSet)
         {
             var version_1_0 = new ApiVersion(ApiConstants.API_VERSION_1_0);
+
+            // GET /societies — authenticated user's own society profile.
+            app.MapGet("/",
+                [Authorize]
+                async (ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
+                {
+                    var userId = ctx.GetAuthenticatedUserId();
+                    var societyId = await userContext.GetSocietyIdAsync(userId);
+                    var society = await societyRepository.GetByIdAsync(societyId);
+                    if (society is null)
+                        return Results.NotFound();
+
+                    return Results.Ok(ApiResponse<object>.Success(new
+                    {
+                        publicId = society.PublicId,
+                        name = society.Name,
+                        address = society.Address,
+                        city = society.City,
+                        state = society.State,
+                        country = society.Country,
+                        pincode = society.Pincode,
+                        onboardingDate = society.OnboardingDate,
+                        createdAt = society.CreatedAt,
+                        updatedAt = society.UpdatedAt
+                    }, "Society retrieved successfully"));
+                })
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("GetOwnSociety")
+            .Produces<ApiResponse<object>>(200)
+            .Produces(404);
+
+            // GET /societies/{societyPublicId} — profile endpoint used by Settings.
+            app.MapGet("/{societyPublicId:guid}", [Authorize]
+                async (Guid societyPublicId, ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
+                {
+                    var userId = ctx.GetAuthenticatedUserId();
+                    var societyId = await userContext.GetSocietyIdAsync(userId);
+                    var society = await societyRepository.GetByPublicIdAsync(societyPublicId);
+                    if (society is null || society.Id != societyId) return Results.NotFound();
+                    return Results.Ok(ApiResponse<object>.Success(new
+                    {
+                        publicId = society.PublicId, name = society.Name, address = society.Address,
+                        city = society.City, state = society.State, country = society.Country,
+                        pincode = society.Pincode, onboardingDate = society.OnboardingDate,
+                        createdAt = society.CreatedAt, updatedAt = society.UpdatedAt
+                    }, "Society retrieved successfully"));
+                })
+                .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
+                .WithName("GetSocietyById").Produces<ApiResponse<object>>(200).Produces(404);
+
+            // PUT /societies/{societyPublicId} — profile update used by Settings.
+            app.MapPut("/{societyPublicId:guid}", [Authorize]
+                async (Guid societyPublicId, [FromBody] UpdateSocietyProfileRequest request,
+                    ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
+                {
+                    if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
+                        return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
+                    var userId = ctx.GetAuthenticatedUserId();
+                    var societyId = await userContext.GetSocietyIdAsync(userId);
+                    var current = await societyRepository.GetByPublicIdAsync(societyPublicId);
+                    if (current is null || current.Id != societyId) return Results.NotFound();
+                    try
+                    {
+                        var updated = await societyRepository.UpdateProfileAsync(societyPublicId, request.Name,
+                            request.Address, request.City, request.State, request.Country, request.Pincode);
+                        if (updated is null) return Results.NotFound();
+                        return Results.Ok(ApiResponse<object>.Success(new
+                        {
+                            publicId = updated.PublicId, name = updated.Name, address = updated.Address,
+                            city = updated.City, state = updated.State, country = updated.Country,
+                            pincode = updated.Pincode, onboardingDate = updated.OnboardingDate,
+                            createdAt = updated.CreatedAt, updatedAt = updated.UpdatedAt
+                        }, "Society updated successfully"));
+                    }
+                    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+                })
+                .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
+                .WithName("UpdateSociety").Produces<ApiResponse<object>>(200).Produces(400).Produces(403).Produces(404);
 
             // GET /societies/{societyPublicId}/maintenance-config
             app.MapGet("/{societyPublicId:guid}/maintenance-config",
@@ -98,4 +180,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
         }
     }
+
+    public sealed record UpdateSocietyProfileRequest(string Name, string? Address = null, string? City = null,
+        string? State = null, string? Country = null, string? Pincode = null);
 }

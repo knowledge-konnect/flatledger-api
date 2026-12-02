@@ -10,6 +10,7 @@ using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
 using SocietyLedger.Shared;
 using Swashbuckle.AspNetCore.Annotations;
+using System.Globalization;
 
 namespace SocietyLedger.Api.Endpoints
 {
@@ -27,10 +28,17 @@ namespace SocietyLedger.Api.Endpoints
                 [Authorize]
                 [SwaggerOperation(
                     Summary     = "Get billing status",
-                    Description = "Returns whether bills have been generated for the current calendar month and how many were created."
+                    Description = "Returns whether bills have been generated for the requested month (YYYY-MM), defaulting to the current India month."
                 )]
-                async (IBillingService billingService, HttpContext ctx) =>
+                async (IBillingService billingService, HttpContext ctx, [FromQuery] string? period) =>
                 {
+                    if (period is not null && !DateOnly.TryParseExact(
+                            $"{period}-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                            DateTimeStyles.None, out _))
+                    {
+                        return Results.BadRequest(ApiResponse<object>.Fail("Billing period must use YYYY-MM format."));
+                    }
+
                     var userId = ctx.GetUserId();
 
                     if (userId == 0)
@@ -40,7 +48,7 @@ namespace SocietyLedger.Api.Endpoints
                         return Results.Json(errorResponse, statusCode: 401);
                     }
 
-                    var result = await billingService.GetBillingStatusAsync(userId);
+                    var result = await billingService.GetBillingStatusAsync(userId, period);
                     return Results.Ok(ApiResponse<BillingStatusResponse>.Success(result, "Billing status retrieved successfully"));
                 })
             .WithTags(groupName)
@@ -53,7 +61,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // POST /billing/generate-monthly
             // Society admin manually triggers billing for their own society.
-            // Defaults to the current UTC month when BillingMonth is omitted.
+            // Defaults to the current India month when BillingMonth is omitted.
             // The Hangfire background job also calls GenerateBillsAsync per-society
             // internally, so logic is never duplicated.
             app.MapPost("/generate-monthly",
@@ -61,8 +69,8 @@ namespace SocietyLedger.Api.Endpoints
                 [SwaggerOperation(
                     Summary     = "Generate monthly maintenance bills (society admin)",
                     Description = "Generates maintenance bills for all active flats in the calling user's society " +
-                                  "for the specified month (YYYY-MM). Defaults to current UTC month when omitted. " +
-                                  "Returns 409 if bills have already been generated for that period."
+                                  "for the specified month (YYYY-MM). Defaults to current India month when omitted. " +
+                                  "Existing bills are skipped so retries safely reconcile missing flats."
                 )]
                 async ([FromBody] GenerateMonthlyBillsRequest request, IBillingService billingService, HttpContext ctx) =>
                 {
@@ -127,7 +135,8 @@ namespace SocietyLedger.Api.Endpoints
                             new { error = "Forbidden", message = "You do not have permission to perform this action." },
                             statusCode: 403);
 
-                    var billingMonth = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1);
+                    var period = SocietyLedger.Infrastructure.Services.BillingService.GetCurrentIndiaPeriod();
+                    var billingMonth = DateTime.ParseExact(period, "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
                     var result = await billingService.GenerateMonthlyBillsAsync(billingMonth);
 
                     return Results.Ok(ApiResponse<BillingResult>.Success(

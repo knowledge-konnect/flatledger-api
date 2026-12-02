@@ -266,10 +266,12 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             {
                 Id = src.id,
                 Name = src.name,
+                Price = src.price,
                 MonthlyAmount = src.monthly_amount,
                 Currency = src.currency,
                 IsActive = src.is_active,
-                CreatedAt = src.created_at
+                CreatedAt = src.created_at,
+                DurationMonths = src.duration_months
             };
         }
 
@@ -281,10 +283,12 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             {
                 id = src.Id,
                 name = src.Name,
+                price = src.Price,
                 monthly_amount = src.MonthlyAmount,
                 currency = src.Currency,
                 is_active = src.IsActive,
-                created_at = src.CreatedAt
+                created_at = src.CreatedAt,
+                duration_months = src.DurationMonths
             };
         }
 

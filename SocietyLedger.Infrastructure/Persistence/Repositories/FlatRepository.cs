@@ -20,7 +20,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             var flats = await _db.flats
                 .ForSociety(societyId)
                 .Include(f => f.status)
-                .Include(f => f.society)
                 .AsNoTracking()
                 .ToListAsync();
 

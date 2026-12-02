@@ -8,6 +8,7 @@ using SocietyLedger.Infrastructure.Persistence.Contexts;
 using SocietyLedger.Infrastructure.Persistence.Entities;
 using SocietyLedger.Infrastructure.Services.Common;
 using System.Diagnostics;
+using System.Globalization;
 
 namespace SocietyLedger.Infrastructure.Services
 {
@@ -33,86 +34,18 @@ namespace SocietyLedger.Infrastructure.Services
         /// </summary>
         public async Task<GenerateBillsResponse> GenerateBillsAsync(long userId, string period)
         {
-            var (user, societyId) = await _userContext.GetUserContextAsync(userId);
-
-            // Guard: duplicate generation — honour the unique constraint early
-            var alreadyExists = await _db.bills
-                .AnyAsync(b => b.society_id == societyId
-                            && b.period     == period
-                            && !b.is_deleted);
-
-            if (alreadyExists)
-                throw new ConflictException(
-                    $"Bills for period '{period}' have already been generated for this society.");
-
-            // #5 — Reject periods more than 1 month in the future to catch typos like '2036-03'.
-            var maxAllowedPeriod = DateTime.UtcNow.AddMonths(1).ToString("yyyy-MM");
-            if (string.Compare(period, maxAllowedPeriod, StringComparison.Ordinal) > 0)
-                throw new ValidationException(
-                    $"Period '{period}' is too far in the future. Bills can only be generated up to 1 month ahead (max allowed: '{maxAllowedPeriod}').");
-
-            // Fetch the society's maintenance config for the default monthly charge fallback.
-            var maintConfig = await _db.maintenance_configs
-                .AsNoTracking()
-                .FirstOrDefaultAsync(c => c.society_id == societyId);
-
-            // Fetch all active flats for this society.
-            var flats = await _db.flats
-                .AsNoTracking()
-                .Where(f => f.society_id == societyId && !f.is_deleted)
-                .Select(f => new { f.id, f.maintenance_amount })
-                .ToListAsync();
-
-            if (flats.Count == 0)
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var onboardingDate = await GetOnboardingDateAsync(societyId);
+            ValidateBillingPeriod(period, onboardingDate);
+            var outcome = await GenerateForSocietyAsync(societyId, period, "manual", userId);
+            if (outcome.ActiveFlats == 0)
                 throw new NotFoundException("Flats", $"No active flats found for society {societyId}.");
-
-            var now = DateTime.UtcNow;
-
-            // Build bill entities for bulk insert.
-            // Amount priority (same rule used by GenerateMonthlyBillsAsync):
-            //   1. flat.maintenance_amount  — flat-level override when configured (> 0)
-            //   2. maintenance_config.default_monthly_charge — society-wide default
-            //   3. 0 if neither is configured (edge-case guard)
-            var bills = flats.Select(f => new bill
-            {
-                society_id   = societyId,
-                flat_id      = f.id,
-                period       = period,
-                amount       = f.maintenance_amount > 0
-                                   ? f.maintenance_amount
-                                   : (maintConfig?.default_monthly_charge ?? 0m),
-                status_code  = BillStatusCodes.Unpaid,
-                generated_by = userId,
-                generated_at = now,
-                created_at   = now,
-                is_deleted   = false,
-                source       = "manual"
-            }).ToList();
-
-            await using var tx = await _db.Database.BeginTransactionAsync();
-            try
-            {
-                await _db.bills.AddRangeAsync(bills);
-                await _db.SaveChangesAsync();
-                await tx.CommitAsync();
-            }
-            catch
-            {
-                await tx.RollbackAsync();
-                throw;
-            }
-
-            _logger.LogInformation(
-                "Bills generated: societyId={SocietyId}, period={Period}, count={Count}, by={UserId}",
-                societyId, period, bills.Count, userId);
-
-            // #6 — Warn when any bills were generated with ₹0 (no maintenance amount configured).
-            var zeroBillCount = bills.Count(b => b.amount == 0m);
+            _logger.LogInformation("Bills generated: societyId={SocietyId}, period={Period}, created={Created}, skipped={Skipped}, by={UserId}", societyId, period, outcome.Created, outcome.Skipped, userId);
+            var zeroBillCount = outcome.ZeroAmountBills;
             var warnings = zeroBillCount > 0
                 ? new List<string> { $"{zeroBillCount} flat(s) will be billed \u20b90 — no maintenance amount configured. Update flat or society maintenance config." }
                 : null;
-
-            return new GenerateBillsResponse(period, bills.Count, warnings);
+            return new GenerateBillsResponse(period, outcome.Created, warnings, outcome.ActiveFlats, outcome.Skipped, outcome.Failed, outcome.BilledAmount, outcome.MissingFlatIds);
         }
 
         // ------------------------------------------------------------------ //
@@ -120,23 +53,36 @@ namespace SocietyLedger.Infrastructure.Services
         // ------------------------------------------------------------------ //
 
         /// <summary>
-        /// Checks billing status for the current calendar month.
+        /// Checks billing status for the requested month, defaulting to the current India month.
         /// </summary>
-        public async Task<BillingStatusResponse> GetBillingStatusAsync(long userId)
+        public async Task<BillingStatusResponse> GetBillingStatusAsync(long userId, string? period = null)
         {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
 
-            var currentMonth = DateTime.UtcNow.ToString("yyyy-MM");
+            var requestedPeriod = string.IsNullOrWhiteSpace(period) ? GetCurrentIndiaPeriod() : period;
+            if (requestedPeriod.Length != 7 || requestedPeriod[4] != '-' ||
+                !int.TryParse(requestedPeriod.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var year) ||
+                !int.TryParse(requestedPeriod.AsSpan(5, 2), NumberStyles.None, CultureInfo.InvariantCulture, out var month) ||
+                year < 1 || month is < 1 or > 12)
+            {
+                throw new ArgumentException("Billing period must use YYYY-MM format.", nameof(period));
+            }
 
-            var count = await _db.bills
-                .CountAsync(b => b.society_id == societyId
-                              && b.period     == currentMonth
-                              && !b.is_deleted);
+            var generatedCount = await _db.bills
+                .Where(b => b.society_id == societyId
+                         && b.period == requestedPeriod
+                         && !b.is_deleted
+                         && b.status_code != "cancelled")
+                .Select(b => b.flat_id)
+                .Distinct()
+                .CountAsync();
+            var activeFlatCount = await _db.flats
+                .CountAsync(f => f.society_id == societyId && !f.is_deleted);
 
             return new BillingStatusResponse(
-                CurrentMonth   : currentMonth,
-                IsGenerated    : count > 0,
-                GeneratedCount : count
+                CurrentMonth   : requestedPeriod,
+                IsGenerated    : activeFlatCount > 0 && generatedCount >= activeFlatCount,
+                GeneratedCount : generatedCount
             );
         }
 
@@ -152,11 +98,19 @@ namespace SocietyLedger.Infrastructure.Services
         public async Task<BillingResult> GenerateMonthlyBillsAsync(DateTime billingMonth)
         {
             var stopwatch = Stopwatch.StartNew();
-            var period    = billingMonth.ToString("yyyy-MM");
+            var period = billingMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            if (!BillingPeriodPolicy.IsValid(period))
+                throw new ValidationException("Billing period must use YYYY-MM format.");
+            if (!BillingPeriodPolicy.IsAllowed(period, DateTimeOffset.UtcNow))
+                throw new ValidationException($"Future billing periods are not allowed. Current India billing period is {GetCurrentIndiaPeriod()}.");
             int totalFlatsProcessed = 0;
             int billsCreated        = 0;
             int billsSkipped        = 0;
             int failedSocieties     = 0;
+            int existingBills = 0;
+            int failedBills = 0;
+            decimal totalBilledAmount = 0m;
+            var missingFlatIds = new List<long>();
 
             _logger.LogInformation(
                 "GenerateMonthlyBillsAsync started. BillingMonth={BillingMonth:yyyy-MM}",
@@ -192,91 +146,30 @@ namespace SocietyLedger.Infrastructure.Services
             {
                 try
                 {
-                    // Fetch the society's maintenance config to get the default monthly charge.
-                    var maintConfig = await _db.maintenance_configs
-                        .AsNoTracking()
-                        .FirstOrDefaultAsync(c => c.society_id == societyId);
-
-                    // Project to the minimum fields needed — avoid loading full flat entities.
-                    var flats = await _db.flats
-                        .AsNoTracking()
-                        .Where(f => f.society_id == societyId && !f.is_deleted)
-                        .Select(f => new { f.id, f.maintenance_amount })
-                        .ToListAsync();
-
-                    totalFlatsProcessed += flats.Count;
-
-                    if (flats.Count == 0)
+                    var onboardingDate = await GetOnboardingDateAsync(societyId);
+                    // A society cannot receive bills before its financial start
+                    // month. Scheduled execution should skip such societies,
+                    // rather than report a failed generation run.
+                    if (!BillingPeriodPolicy.IsAllowed(period, DateTimeOffset.UtcNow, onboardingDate))
                     {
-                        _logger.LogWarning(
-                            "Society {SocietyId}: no active flats found, skipping.",
-                            societyId);
+                        _logger.LogInformation(
+                            "Society {SocietyId}: skipping pre-onboarding billing period {Period}; onboarding date is {OnboardingDate}",
+                            societyId, period, onboardingDate);
                         continue;
                     }
 
-                    // ---- Bulk idempotency check: one query per society, not per flat ----
-                    // Fetch the set of flat IDs that already have a bill for this period.
-                    var flatIdsWithBill = await _db.bills
-                        .Where(b => b.society_id == societyId
-                                 && b.period     == period
-                                 && !b.is_deleted)
-                        .Select(b => b.flat_id)
-                        .ToHashSetAsync();
-
-                    var now      = DateTime.UtcNow;
-                    var newBills = new List<bill>(flats.Count);
-
-                    foreach (var flat in flats)
-                    {
-                        if (flatIdsWithBill.Contains(flat.id))
-                        {
-                            billsSkipped++;
-                            continue;
-                        }
-
-                        // Amount from maintenance_config.default_monthly_charge (society-wide default).
-                        // If not configured, amount is 0 (edge-case guard).
-                        var amount = maintConfig?.default_monthly_charge ?? 0m;
-
-                        newBills.Add(new bill
-                        {
-                            society_id   = societyId,
-                            flat_id      = flat.id,
-                            period       = period,
-                            amount       = amount,
-                            status_code  = BillStatusCodes.Unpaid,
-                            generated_by = null,          // system-generated; no user context
-                            generated_at = now,
-                            created_at   = now,
-                            is_deleted   = false,
-                            source       = "scheduled"    // distinguishes automated from manual
-                        });
-                    }
-
-                    // ---- Persist with a per-society transaction ----------------------
-                    if (newBills.Count > 0)
-                    {
-                        await using var tx = await _db.Database.BeginTransactionAsync();
-                        try
-                        {
-                            await _db.bills.AddRangeAsync(newBills);
-                            await _db.SaveChangesAsync();
-                            await tx.CommitAsync();
-                            billsCreated += newBills.Count;
-                        }
-                        catch
-                        {
-                            await tx.RollbackAsync();
-                            throw;
-                        }
-                    }
-
-                    _logger.LogInformation(
-                        "Society {SocietyId}: created={BillsCreated}, skipped={BillsSkipped}, period={Period}.",
-                        societyId, newBills.Count, flatIdsWithBill.Count == 0 ? 0 : flats.Count - newBills.Count, period);
+                    var outcome = await GenerateForSocietyAsync(societyId, period, "scheduled", null);
+                    totalFlatsProcessed += outcome.ActiveFlats;
+                    billsCreated += outcome.Created;
+                    billsSkipped += outcome.Skipped;
+                    existingBills += outcome.Skipped;
+                    totalBilledAmount += outcome.BilledAmount;
+                    failedBills += outcome.Failed;
+                    missingFlatIds.AddRange(outcome.MissingFlatIds);
                 }
                 catch (Exception ex)
                 {
+                    foreach (var entry in _db.ChangeTracker.Entries<bill>().Where(e => e.State == EntityState.Added).ToList()) entry.State = EntityState.Detached;
                     // Log the failure for this society but continue processing others.
                     // A failure in one society must NOT prevent billing for the remaining ones.
                     _logger.LogError(
@@ -285,6 +178,14 @@ namespace SocietyLedger.Infrastructure.Services
                         societyId, period, ex.Message);
 
                     failedSocieties++;
+                    var societyFlatIds = await _db.flats.AsNoTracking().Where(f => f.society_id == societyId && !f.is_deleted).Select(f => f.id).ToListAsync();
+                    var billedFlatIds = await _db.bills.AsNoTracking().Where(b => b.society_id == societyId && b.period == period && !b.is_deleted).Select(b => b.flat_id).ToListAsync();
+                    totalFlatsProcessed += societyFlatIds.Count;
+                    existingBills += societyFlatIds.Intersect(billedFlatIds).Count();
+                    billsSkipped += societyFlatIds.Intersect(billedFlatIds).Count();
+                    var missing = societyFlatIds.Except(billedFlatIds).ToArray();
+                    failedBills += missing.Length;
+                    missingFlatIds.AddRange(missing);
                 }
             }
 
@@ -310,6 +211,10 @@ namespace SocietyLedger.Infrastructure.Services
                 TotalFlatsProcessed = totalFlatsProcessed,
                 BillsCreated        = billsCreated,
                 BillsSkipped        = billsSkipped,
+                ExistingBills       = existingBills,
+                FailedBills         = failedBills,
+                TotalBilledAmount   = totalBilledAmount,
+                MissingFlatIds      = missingFlatIds.Distinct().ToArray(),
                 FailedSocieties     = failedSocieties,
                 ExecutionTime       = stopwatch.Elapsed,
                 Success             = !hasFailures,
@@ -324,7 +229,7 @@ namespace SocietyLedger.Infrastructure.Services
         /// </summary>
         public async Task GenerateBillForFlatAsync(Guid flatPublicId, long userId, DateTime billingMonth)
         {
-            var period    = billingMonth.ToString("yyyy-MM");
+            var period = billingMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture);
             var societyId = await _userContext.GetSocietyIdAsync(userId);
 
             var flat = await _db.flats
@@ -336,6 +241,9 @@ namespace SocietyLedger.Infrastructure.Services
             if (flat == null)
                 throw new NotFoundException("Flat", $"Flat with public id {flatPublicId} not found or does not belong to this society.");
 
+            var onboardingDate = await GetOnboardingDateAsync(societyId);
+            ValidateBillingPeriod(period, onboardingDate);
+
             // Check if bill already exists for this flat and period
             var exists = await _db.bills.AnyAsync(b => b.flat_id == flat.id && b.period == period && !b.is_deleted);
             if (exists)
@@ -346,9 +254,7 @@ namespace SocietyLedger.Infrastructure.Services
                 .AsNoTracking()
                 .FirstOrDefaultAsync(c => c.society_id == flat.society_id);
 
-            var amount = flat.maintenance_amount > 0
-                ? flat.maintenance_amount
-                : (maintConfig?.default_monthly_charge ?? 0m);
+            var amount = ResolveMaintenanceAmount(flat.maintenance_amount, maintConfig?.default_monthly_charge ?? 0m);
 
             var now = DateTime.UtcNow;
             var bill = new bill
@@ -357,6 +263,7 @@ namespace SocietyLedger.Infrastructure.Services
                 flat_id      = flat.id,
                 period       = period,
                 amount       = amount,
+                due_date     = ResolveDueDate(period, maintConfig?.due_day_of_month ?? 1),
                 status_code  = BillStatusCodes.Unpaid,
                 generated_by = null,
                 generated_at = now,
@@ -365,10 +272,104 @@ namespace SocietyLedger.Infrastructure.Services
                 source       = "flat-create"
             };
 
-            await _db.bills.AddAsync(bill);
-            await _db.SaveChangesAsync();
+            try
+            {
+                await using var tx = await _db.Database.BeginTransactionAsync();
+                await _db.bills.AddAsync(bill);
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+            }
+            catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+            {
+                _db.Entry(bill).State = EntityState.Detached;
+                return;
+            }
 
             _logger.LogInformation("Generated bill for flat {FlatId}, period {Period}", flat.id, period);
         }
+
+        private async Task<GenerationOutcome> GenerateForSocietyAsync(long societyId, string period, string source, long? userId)
+        {
+            var flats = await _db.flats.AsNoTracking()
+                .Where(f => f.society_id == societyId && !f.is_deleted)
+                .Select(f => new { f.id, f.maintenance_amount })
+                .ToListAsync();
+            var existingIds = await _db.bills.Where(b => b.society_id == societyId && b.period == period && !b.is_deleted).Select(b => b.flat_id).ToHashSetAsync();
+            var activeIds = flats.Select(f => f.id).ToHashSet();
+            var existing = existingIds.Where(activeIds.Contains).ToHashSet();
+            var maintConfig = await _db.maintenance_configs.AsNoTracking()
+                .Where(c => c.society_id == societyId)
+                .Select(c => new { c.default_monthly_charge, c.due_day_of_month })
+                .FirstOrDefaultAsync();
+            var defaultCharge = maintConfig?.default_monthly_charge ?? 0m;
+            var candidates = flats.Where(f => !existing.Contains(f.id)).ToList();
+            if (candidates.Count == 0) return new GenerationOutcome(flats.Count, 0, existing.Count, 0, 0, 0, Array.Empty<long>());
+
+            var bills = candidates.Select(f => new bill
+            {
+                society_id = societyId, flat_id = f.id, period = period,
+                amount = ResolveMaintenanceAmount(f.maintenance_amount, defaultCharge),
+                due_date = ResolveDueDate(period, maintConfig?.due_day_of_month ?? 1),
+                status_code = BillStatusCodes.Unpaid, generated_by = userId,
+                generated_at = DateTime.UtcNow, created_at = DateTime.UtcNow,
+                is_deleted = false, source = source
+            }).ToList();
+            try
+            {
+                await using var tx = await _db.Database.BeginTransactionAsync();
+                await _db.bills.AddRangeAsync(bills);
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+                return new GenerationOutcome(flats.Count, bills.Count, existing.Count, 0, bills.Sum(b => b.amount), bills.Count(b => b.amount == 0), Array.Empty<long>());
+            }
+            catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+            {
+                foreach (var entry in _db.ChangeTracker.Entries<bill>().Where(e => e.State == EntityState.Added).ToList()) entry.State = EntityState.Detached;
+                var nowExisting = await _db.bills.Where(b => b.society_id == societyId && b.period == period && !b.is_deleted).Select(b => b.flat_id).ToHashSetAsync();
+                var missing = candidates.Select(f => f.id).Where(id => !nowExisting.Contains(id)).ToArray();
+                return new GenerationOutcome(flats.Count, 0, nowExisting.Count(activeIds.Contains), missing.Length, 0, 0, missing);
+            }
+        }
+
+        private static bool IsUniqueViolation(DbUpdateException exception) => exception.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation };
+
+        private static decimal ResolveMaintenanceAmount(decimal flatAmount, decimal societyDefault) => flatAmount > 0 ? flatAmount : societyDefault;
+
+        private static DateOnly ResolveDueDate(string period, int dueDay)
+        {
+            var parts = period.Split('-');
+            var year = int.Parse(parts[0], CultureInfo.InvariantCulture);
+            var month = int.Parse(parts[1], CultureInfo.InvariantCulture);
+            return new DateOnly(year, month, Math.Clamp(dueDay, 1, DateTime.DaysInMonth(year, month)));
+        }
+
+        private static void ValidateBillingPeriod(string period, DateOnly onboardingDate)
+        {
+            if (!BillingPeriodPolicy.IsValid(period))
+                throw new ValidationException("Billing period must use YYYY-MM format.");
+            if (string.CompareOrdinal(period, onboardingDate.ToString("yyyy-MM", CultureInfo.InvariantCulture)) < 0)
+                throw new ValidationException(
+                    $"Billing period ({period}) cannot be earlier than the society onboarding month ({onboardingDate:yyyy-MM}).");
+            if (!BillingPeriodPolicy.IsAllowed(period, DateTimeOffset.UtcNow, onboardingDate))
+                throw new ValidationException($"Future billing periods are not allowed. Current India billing period is {GetCurrentIndiaPeriod()}.");
+        }
+
+        private async Task<DateOnly> GetOnboardingDateAsync(long societyId)
+        {
+            var onboardingDate = await _db.societies
+                .AsNoTracking()
+                .Where(s => s.id == societyId && !s.is_deleted)
+                .Select(s => (DateOnly?)s.onboarding_date)
+                .FirstOrDefaultAsync();
+
+            if (onboardingDate is null)
+                throw new NotFoundException("Society", societyId.ToString());
+
+            return onboardingDate.Value;
+        }
+
+        public static string GetCurrentIndiaPeriod() => BillingPeriodPolicy.GetCurrentPeriod();
+
+        private sealed record GenerationOutcome(int ActiveFlats, int Created, int Skipped, int Failed, decimal BilledAmount, int ZeroAmountBills, IReadOnlyList<long> MissingFlatIds);
     }
 }

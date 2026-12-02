@@ -66,6 +66,13 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new AuthenticationException("User account is inactive.");
 
             var userRole = user.Role ?? throw new AuthenticationException("User role not configured.");
+
+            // Repair accounts created before trial provisioning was made mandatory.
+            // CreateTrialSubscriptionAsync is idempotent and does not restart an
+            // existing expired or cancelled subscription.
+            if (userRole.Code == RoleCodes.SocietyAdmin)
+                await _subscriptionService.CreateTrialSubscriptionAsync(user.Id);
+
             var tokenClaims = new TokenClaims(
                 UserId: user.Id,
                 UserPublicId: user.PublicId,
@@ -183,15 +190,10 @@ namespace SocietyLedger.Infrastructure.Services
             _db.refresh_tokens.Add(refreshEntity);
             await _db.SaveChangesAsync();
 
-            // Trial subscription is best-effort — registration succeeds even if this fails.
-            try
-            {
-                await _subscriptionService.CreateTrialSubscriptionAsync(user.Id);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to create trial subscription for user {UserId}", user.Id);
-            }
+            // A newly registered society needs a valid trial to use setup routes.
+            // Keep this inside the registration transaction so we never return a
+            // successful signup that is immediately blocked by subscription checks.
+            await _subscriptionService.CreateTrialSubscriptionAsync(user.Id, request.PlanId);
 
             await tx.CommitAsync();
 

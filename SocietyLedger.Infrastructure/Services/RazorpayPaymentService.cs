@@ -73,7 +73,7 @@ namespace SocietyLedger.Infrastructure.Services
         {
             // Resolve authoritative price from the plan — never trust a client-supplied amount
             var plan = await _planService.GetPlanByIdAsync(planId);
-            if (plan == null)
+            if (plan == null || plan.IsActive != true)
                 throw new NotFoundException("Plan", planId.ToString());
 
             // Reuse a recent pending order to avoid duplicates (skip if expired)
@@ -95,7 +95,7 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new NotFoundException("User", userId.ToString());
 
             var client = new RazorpayClient(_keyId, _keySecret);
-            var serverAmount = plan.MonthlyAmount;
+            var serverAmount = plan.Price;
 
             var options = new Dictionary<string, object>
             {

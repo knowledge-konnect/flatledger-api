@@ -80,7 +80,8 @@ namespace SocietyLedger.Infrastructure.Services
                 TrialEndDate = subscription.TrialEnd,
                 AccessAllowed = accessAllowed,
                 PlanName = subscription.Plan?.Name,
-                MonthlyAmount = subscription.Plan?.MonthlyAmount,
+                MonthlyAmount = subscription.Plan?.Price,
+                DurationMonths = subscription.Plan?.DurationMonths,
                 Currency = subscription.Plan?.Currency ?? "INR"
             };
         }
@@ -91,7 +92,7 @@ namespace SocietyLedger.Infrastructure.Services
         public async Task<SubscribeResponse> SubscribeAsync(long userId, SubscribeRequest request)
         {
             var plan = await _planRepo.GetByIdAsync(request.PlanId);
-            if (plan == null)
+            if (plan == null || plan.IsActive != true)
                 throw new NotFoundException("Plan", request.PlanId.ToString());
 
             var existingSubscription = await _subscriptionRepo.GetByUserIdAsync(userId);
@@ -108,7 +109,8 @@ namespace SocietyLedger.Infrastructure.Services
                     $"Your current subscription period is still active until {existingSubscription.CurrentPeriodEnd.Value:yyyy-MM-dd}. " +
                     $"You can re-subscribe after that date.");
 
-            var amount = request.Amount ?? plan.MonthlyAmount;
+            // The selected plan is the source of truth; never accept client-supplied pricing.
+            var amount = plan.Price;
             var now = DateTime.UtcNow;
 
             // Create or update subscription
@@ -121,7 +123,7 @@ namespace SocietyLedger.Infrastructure.Services
                 subscription.SubscribedAmount = amount;
                 subscription.Currency = plan.Currency;
                 subscription.CurrentPeriodStart = now;
-                subscription.CurrentPeriodEnd = now.AddMonths(1);
+                subscription.CurrentPeriodEnd = now.AddMonths(plan.DurationMonths);
                 subscription.UpdatedAt = now;
                 await _subscriptionRepo.UpdateAsync(subscription);
             }
@@ -136,7 +138,7 @@ namespace SocietyLedger.Infrastructure.Services
                     SubscribedAmount = amount,
                     Currency = plan.Currency,
                     CurrentPeriodStart = now,
-                    CurrentPeriodEnd = now.AddMonths(1),
+                    CurrentPeriodEnd = now.AddMonths(plan.DurationMonths),
                     CreatedAt = now,
                     UpdatedAt = now
                 };
@@ -155,7 +157,7 @@ namespace SocietyLedger.Infrastructure.Services
                 TotalAmount = amount,
                 Currency = plan.Currency,
                 Status = request.PaymentMethod.ToLower() == PaymentModeCodes.Razorpay ? InvoiceStatusCodes.Pending : InvoiceStatusCodes.Paid,
-                DueDate = DateOnly.FromDateTime(now.AddDays(30)),
+                DueDate = DateOnly.FromDateTime(now.AddMonths(plan.DurationMonths)),
                 PaymentMethod = request.PaymentMethod,
                 PaymentReference = request.PaymentReference,
                 Description = $"Subscription to {plan.Name} plan"
@@ -228,18 +230,25 @@ namespace SocietyLedger.Infrastructure.Services
         /// <summary>
         /// Creates a 30-day trial subscription for a user, idempotent.
         /// </summary>
-        public async Task CreateTrialSubscriptionAsync(long userId)
+        public async Task CreateTrialSubscriptionAsync(long userId, Guid? selectedPlanId = null)
         {
             var existingSubscription = await _subscriptionRepo.GetByUserIdAsync(userId);
             if (existingSubscription != null)
                 return; // Already has a subscription
 
-            // Get the default plan (assuming there's a basic plan)
-            var plans = await _planRepo.GetActivePlansAsync();
-            var defaultPlan = plans.FirstOrDefault(p => p.Name.Contains("Basic") || p.Name.Contains("Free")) ?? plans.FirstOrDefault();
+            var plans = (await _planRepo.GetActivePlansAsync()).ToList();
+            var defaultPlan = selectedPlanId.HasValue
+                ? plans.FirstOrDefault(p => p.Id == selectedPlanId.Value)
+                : plans
+                    .Where(p => p.DurationMonths == 1)
+                    .OrderBy(p => p.Name.Contains("Basic", StringComparison.OrdinalIgnoreCase) ? 0
+                        : p.Name.Contains("Free", StringComparison.OrdinalIgnoreCase) ? 1 : 2)
+                    .ThenBy(p => p.Name)
+                    .FirstOrDefault()
+                  ?? plans.OrderBy(p => p.Name).FirstOrDefault();
 
             if (defaultPlan == null)
-                throw new NotFoundException("Plan", "default trial plan");
+                throw new NotFoundException("Active plan", selectedPlanId?.ToString() ?? "default trial plan");
 
             var now = DateTime.UtcNow;
             var trialEnd = now.AddDays(30);

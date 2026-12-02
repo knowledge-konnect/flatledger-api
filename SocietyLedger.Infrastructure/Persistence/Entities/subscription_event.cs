@@ -13,6 +13,8 @@ public partial class subscription_event
 
     public long user_id { get; set; }
 
+    public long society_id { get; set; }
+
     public Guid? subscription_id { get; set; }
 
     [StringLength(50)]
@@ -27,7 +29,7 @@ public partial class subscription_event
     [Precision(10, 2)]
     public decimal? amount { get; set; }
 
-    [Column(TypeName = "jsonb")]
+    [Column(TypeName = "text")]
     public string? metadata { get; set; }
 
     public DateTime? created_at { get; set; }

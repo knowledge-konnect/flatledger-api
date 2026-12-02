@@ -17,9 +17,9 @@ namespace SocietyLedger.Application.Interfaces.Services
         Task<GenerateBillsResponse> GenerateBillsAsync(long userId, string period);
 
         /// <summary>
-        /// Returns whether bills have already been generated for the current calendar month.
+        /// Returns whether bills have already been generated for the requested month.
         /// </summary>
-        Task<BillingStatusResponse> GetBillingStatusAsync(long userId);
+        Task<BillingStatusResponse> GetBillingStatusAsync(long userId, string? period = null);
 
         /// <summary>
         /// Generates monthly maintenance bills for ALL active societies in the platform.

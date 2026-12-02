@@ -46,6 +46,8 @@ public partial class society
 
     public DateOnly onboarding_date { get; set; }
 
+    public bool opening_balance_confirmed_none { get; set; }
+
     [InverseProperty("society")]
     public virtual ICollection<adjustment> adjustments { get; set; } = new List<adjustment>();
 

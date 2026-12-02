@@ -21,6 +21,7 @@ namespace SocietyLedger.Shared
         public const string PLANS = "/api/plans";
         public const string PAYMENTS = "/api/payments";
         public const string MAINTENANCE_PAYMENTS = "/api/maintenance-payments";
+        public const string INCOME_PAYMENTS = "/api/income-payments";
         public const string PAYMENT_MODES = "/api/payment-modes";
         public const string OPENING_BALANCE = "/api/opening-balance";
         public const string REPORTS = "/api/reports";

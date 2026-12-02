@@ -10,5 +10,7 @@ namespace SocietyLedger.Application.DTOs.Flat
         public decimal Balance { get; set; } // Running balance
         public string? Description { get; set; }
         public string? ReferenceNumber { get; set; }
+        /// <summary>Bill public identifier for maintenance charge entries.</summary>
+        public Guid? BillPublicId { get; set; }
     }
 }

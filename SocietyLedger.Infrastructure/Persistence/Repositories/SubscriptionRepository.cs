@@ -39,6 +39,10 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         public async Task CreateAsync(Subscription subscription)
         {
             var efSubscription = subscription.ToEntity();
+            efSubscription.society_id = await _db.users
+                .Where(u => u.id == subscription.UserId)
+                .Select(u => u.society_id)
+                .SingleAsync();
             efSubscription.created_at = DateTime.UtcNow;
             efSubscription.updated_at = DateTime.UtcNow;
             _db.subscriptions.Add(efSubscription);
@@ -49,6 +53,10 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         public async Task UpdateAsync(Subscription subscription)
         {
             var efSubscription = subscription.ToEntity();
+            efSubscription.society_id = await _db.users
+                .Where(u => u.id == subscription.UserId)
+                .Select(u => u.society_id)
+                .SingleAsync();
             efSubscription.updated_at = DateTime.UtcNow;
             _db.subscriptions.Update(efSubscription);
             await _db.SaveChangesAsync();

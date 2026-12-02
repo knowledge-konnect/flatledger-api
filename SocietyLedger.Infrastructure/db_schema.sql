@@ -59,7 +59,7 @@ CREATE TABLE public.audit_logs (
   changed_by bigint,
   changed_at timestamp with time zone NOT NULL DEFAULT now(),
   diff jsonb,
-  metadata jsonb,
+  metadata text,
   CONSTRAINT audit_logs_pkey PRIMARY KEY (id)
 );
 CREATE TABLE public.bill_items (
@@ -373,6 +373,7 @@ CREATE TABLE public.plan_components (
 CREATE TABLE public.plans (
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   name character varying NOT NULL,
+  price numeric(10,2) NOT NULL,
   monthly_amount numeric NOT NULL,
   currency character varying NOT NULL DEFAULT 'INR'::character varying,
   is_active boolean DEFAULT true,
@@ -427,6 +428,7 @@ CREATE TABLE public.societies (
   is_deleted boolean NOT NULL DEFAULT false,
   deleted_at timestamp with time zone,
   onboarding_date date NOT NULL DEFAULT CURRENT_DATE,
+  opening_balance_confirmed_none boolean NOT NULL DEFAULT false,
   CONSTRAINT societies_pkey PRIMARY KEY (id),
   CONSTRAINT societies_maintenance_cycle_id_fkey FOREIGN KEY (maintenance_cycle_id) REFERENCES public.maintenance_cycles(id)
 );
@@ -447,6 +449,7 @@ CREATE TABLE public.society_fund_ledger (
 CREATE TABLE public.subscription_events (
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   user_id bigint NOT NULL,
+  society_id bigint NOT NULL,
   subscription_id uuid,
   event_type character varying NOT NULL,
   old_status character varying,
@@ -455,12 +458,14 @@ CREATE TABLE public.subscription_events (
   metadata jsonb,
   created_at timestamp with time zone DEFAULT now(),
   CONSTRAINT subscription_events_pkey PRIMARY KEY (id),
+  CONSTRAINT subscription_events_society_id_fkey FOREIGN KEY (society_id) REFERENCES public.societies(id),
   CONSTRAINT subscription_events_subscription_id_fkey FOREIGN KEY (subscription_id) REFERENCES public.subscriptions(id),
   CONSTRAINT subscription_events_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id)
 );
 CREATE TABLE public.subscriptions (
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   user_id bigint NOT NULL,
+  society_id bigint NOT NULL,
   plan_id uuid NOT NULL,
   status character varying NOT NULL DEFAULT 'trial'::character varying CHECK (status::text = ANY (ARRAY['trial'::character varying::text, 'active'::character varying::text, 'expired'::character varying::text, 'past_due'::character varying::text, 'cancelled'::character varying::text])),
   subscribed_amount numeric NOT NULL,
@@ -473,6 +478,7 @@ CREATE TABLE public.subscriptions (
   created_at timestamp with time zone DEFAULT now(),
   updated_at timestamp with time zone DEFAULT now(),
   CONSTRAINT subscriptions_pkey PRIMARY KEY (id),
+  CONSTRAINT subscriptions_society_id_fkey FOREIGN KEY (society_id) REFERENCES public.societies(id),
   CONSTRAINT subscriptions_plan_id_fkey FOREIGN KEY (plan_id) REFERENCES public.plans(id),
   CONSTRAINT subscriptions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id)
 );

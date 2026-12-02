@@ -66,6 +66,17 @@ namespace SocietyLedger.Infrastructure.Services
                 ? Guid.NewGuid().ToString()
                 : request.IdempotencyKey;
 
+            var category = string.IsNullOrWhiteSpace(request.Category)
+                ? "maintenance"
+                : request.Category.Trim().ToLowerInvariant();
+            if (category != "maintenance")
+                return await ProcessOtherIncomeAsync(request, category, userId, societyId, idempotencyKey);
+
+            if (request.Allocations is not null
+                || request.OpeningBalanceAllocations is not null
+                || request.AdvanceAmount.HasValue)
+                return await ProcessExplicitPaymentAsync(request, userId, societyId, idempotencyKey);
+
             var (conn, tx) = await _dapper.BeginTransactionAsync();
             await using (conn)
             await using (tx)
@@ -85,6 +96,9 @@ namespace SocietyLedger.Infrastructure.Services
                             SqlQueries.GetAllocationsByIdempotencyKey,
                             new { SocietyId = societyId, IdempotencyKey = idempotencyKey })).ToList();
 
+                        if (rows.Count == 0)
+                            throw new ConflictException("The idempotency key belongs to a reversed receipt and cannot be reused.");
+
                         // Bill allocations — rows where bill_public_id is populated.
                         var billAllocs = rows
                             .Where(r => r.bill_public_id != null)
@@ -102,6 +116,8 @@ namespace SocietyLedger.Infrastructure.Services
 
                         return new MaintenancePaymentResponse
                         {
+                            ReceiptId               = rows.FirstOrDefault()?.receipt_id,
+                            CashReceived            = request.Amount,
                             FlatPublicId            = request.FlatPublicId,
                             Amount                  = request.Amount,
                             PaymentDate             = request.PaymentDate,
@@ -123,6 +139,7 @@ namespace SocietyLedger.Infrastructure.Services
                         throw new ValidationException($"Invalid payment mode code: {request.PaymentModeCode}");
 
                     var now = DateTime.UtcNow;
+                    var receiptId = Guid.NewGuid();
 
                     // ── Step 3: Lock flat row (serialises all concurrent payments for this flat) ──
                     var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(
@@ -162,6 +179,7 @@ namespace SocietyLedger.Infrastructure.Services
                             {
                                 SocietyId = societyId,
                                 FlatId = flat.id,
+                                ReceiptId = receiptId,
                                 BillId = (long?)null,
                                 AdjustmentId = adj.id,
                                 Amount = allocation,
@@ -172,7 +190,8 @@ namespace SocietyLedger.Infrastructure.Services
                                 Notes = "Opening Balance Clearance",
                                 RecordedBy = userId,
                                 IdempotencyKey = idempotencyKey,
-                                Now = now
+                                Now = now,
+                                Category = request.Category ?? "maintenance"
                             });
 
                         totalOBAllocated += allocation;
@@ -183,7 +202,8 @@ namespace SocietyLedger.Infrastructure.Services
                     var bills = (await _dapper.QueryAsync<BillRow>(
                         conn, tx,
                         SqlQueries.LockUnpaidBillsByFlat,
-                        new { FlatId = flat.id, SocietyId = societyId })).ToList();
+                        new { FlatId = flat.id, SocietyId = societyId,
+                              PaymentPeriod = request.PaymentDate.ToString("yyyy-MM") })).ToList();
 
                     var billsStartingOutstanding = bills.Sum(b => b.amount - b.PaidAmount);
 
@@ -203,6 +223,7 @@ namespace SocietyLedger.Infrastructure.Services
                             {
                                 SocietyId = societyId,
                                 FlatId = flat.id,
+                                ReceiptId = receiptId,
                                 BillId = bill.id,
                                 AdjustmentId = (long?)null,
                                 Amount = allocation,
@@ -213,20 +234,14 @@ namespace SocietyLedger.Infrastructure.Services
                                 Notes = request.Notes,
                                 RecordedBy = userId,
                                 IdempotencyKey = idempotencyKey,
-                                Now = now
+                                Now = now,
+                                Category = request.Category ?? "maintenance"
                             });
 
-                        var newPaid = bill.PaidAmount + allocation;
                         await _dapper.ExecuteAsync(
                             conn, tx,
-                            SqlQueries.UpdateBillPayment,
-                            new
-                            {
-                                PaidAmount = newPaid,
-                                StatusCode = newPaid >= bill.amount ? BillStatusCodes.Paid : BillStatusCodes.Partial,
-                                BillId = bill.id,
-                                Now = now
-                            });
+                            SqlQueries.RecalculateBillPayment,
+                            new { BillId = bill.id, Now = now });
 
                         allocations.Add(new MaintenancePaymentAllocation(bill.public_id, allocation, bill.period));
                         remaining -= allocation;
@@ -242,6 +257,7 @@ namespace SocietyLedger.Infrastructure.Services
                             {
                                 SocietyId = societyId,
                                 FlatId = flat.id,
+                                ReceiptId = receiptId,
                                 BillId = (long?)null,
                                 AdjustmentId = (long?)null,
                                 Amount = remaining,
@@ -252,7 +268,8 @@ namespace SocietyLedger.Infrastructure.Services
                                 Notes = "Advance Payment",
                                 RecordedBy = userId,
                                 IdempotencyKey = idempotencyKey,
-                                Now = now
+                                Now = now,
+                                Category = request.Category ?? "maintenance"
                             });
                     }
 
@@ -265,7 +282,7 @@ namespace SocietyLedger.Infrastructure.Services
                     await _dapper.ExecuteAsync(
                         conn, tx,
                         SqlQueries.UpdateOutstandingAfterPayment,
-                        new { SocietyId = societyId, IdempotencyKey = idempotencyKey, OutstandingAfterPayment = outstandingAfterPayment });
+                        new { SocietyId = societyId, ReceiptId = receiptId, OutstandingAfterPayment = outstandingAfterPayment });
 
                     // ── Step 9: Commit ────────────────────────────────────────────────────
                     await tx.CommitAsync();
@@ -278,6 +295,8 @@ namespace SocietyLedger.Infrastructure.Services
 
                     return new MaintenancePaymentResponse
                     {
+                        ReceiptId               = receiptId,
+                        CashReceived            = request.Amount,
                         FlatPublicId            = flat.public_id,
                         Amount                  = request.Amount,
                         PaymentDate             = request.PaymentDate,
@@ -299,6 +318,262 @@ namespace SocietyLedger.Infrastructure.Services
             }
         }
 
+        private async Task<MaintenancePaymentResponse> ProcessOtherIncomeAsync(
+            MaintenancePaymentRequest request,
+            string category,
+            long userId,
+            long societyId,
+            string idempotencyKey)
+        {
+            if (request.FlatPublicId == Guid.Empty)
+                throw new ValidationException("Select a flat for flat-linked income. Society-level income is not supported by the current payment schema.");
+
+            var paymentModeId = await _db.payment_modes
+                .Where(pm => pm.code == request.PaymentModeCode)
+                .Select(pm => pm.id)
+                .FirstOrDefaultAsync();
+            if (paymentModeId == 0)
+                throw new ValidationException($"Invalid payment mode code: {request.PaymentModeCode}");
+
+            var (conn, tx) = await _dapper.BeginTransactionAsync();
+            await using (conn)
+            await using (tx)
+            {
+                try
+                {
+                    var existing = (await _dapper.QueryAsync<dynamic>(conn, tx,
+                        SqlQueries.CheckMaintenancePaymentIdempotency,
+                        new { SocietyId = societyId, IdempotencyKey = idempotencyKey })).ToList();
+                    if (existing.Count > 0)
+                    {
+                        var existingReceiptId = (Guid)existing[0].receipt_id;
+                        await tx.CommitAsync();
+                        return new MaintenancePaymentResponse
+                        {
+                            ReceiptId = existingReceiptId,
+                            FlatPublicId = request.FlatPublicId,
+                            Amount = request.Amount,
+                            CashReceived = request.Amount,
+                            PaymentDate = request.PaymentDate,
+                            ReferenceNumber = request.ReferenceNumber,
+                            Notes = request.Notes,
+                            Category = category
+                        };
+                    }
+
+                    var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx,
+                        SqlQueries.LockFlatByPublicId,
+                        new { FlatPublicId = request.FlatPublicId, SocietyId = societyId })
+                        ?? throw new NotFoundException("Flat not found or does not belong to society.");
+
+                    var receiptId = Guid.NewGuid();
+                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment,
+                        new
+                        {
+                            SocietyId = societyId,
+                            FlatId = flat.id,
+                            ReceiptId = receiptId,
+                            BillId = (long?)null,
+                            AdjustmentId = (long?)null,
+                            Amount = request.Amount,
+                            PaymentDate = request.PaymentDate,
+                            PaymentModeId = paymentModeId,
+                            ReferenceNumber = request.ReferenceNumber,
+                            ReceiptUrl = request.ReceiptUrl,
+                            Notes = request.Notes,
+                            RecordedBy = userId,
+                            IdempotencyKey = idempotencyKey,
+                            Now = DateTime.UtcNow,
+                            Category = category
+                        });
+
+                    await tx.CommitAsync();
+                    return new MaintenancePaymentResponse
+                    {
+                        ReceiptId = receiptId,
+                        FlatPublicId = flat.public_id,
+                        Amount = request.Amount,
+                        CashReceived = request.Amount,
+                        PaymentDate = request.PaymentDate,
+                        ReferenceNumber = request.ReferenceNumber,
+                        Notes = request.Notes,
+                        Category = category
+                    };
+                }
+                catch
+                {
+                    await tx.RollbackAsync();
+                    throw;
+                }
+            }
+        }
+
+        private async Task<MaintenancePaymentResponse> ProcessExplicitPaymentAsync(
+            MaintenancePaymentRequest request,
+            long userId,
+            long societyId,
+            string idempotencyKey)
+        {
+            var paymentModeId = await _db.payment_modes
+                .Where(pm => pm.code == request.PaymentModeCode)
+                .Select(pm => pm.id)
+                .FirstOrDefaultAsync();
+            if (paymentModeId == 0)
+                throw new ValidationException($"Invalid payment mode code: {request.PaymentModeCode}");
+
+            var billsRequested = request.Allocations ?? [];
+            var adjustmentsRequested = request.OpeningBalanceAllocations ?? [];
+            var advance = request.AdvanceAmount ?? 0m;
+            if (request.Amount <= 0 || advance < 0 || billsRequested.Any(x => x.Amount <= 0) || adjustmentsRequested.Any(x => x.Amount <= 0))
+                throw new ValidationException("Receipt and allocation amounts must be positive.");
+            if (billsRequested.GroupBy(x => x.BillPublicId).Any(g => g.Count() > 1))
+                throw new ValidationException("A bill may appear only once in a receipt allocation.");
+            if (decimal.Round(billsRequested.Sum(x => x.Amount) + adjustmentsRequested.Sum(x => x.Amount) + advance, 2) != decimal.Round(request.Amount, 2))
+                throw new ValidationException("Receipt amount must equal bill allocations plus opening-balance allocations plus advance.");
+
+            var (conn, tx) = await _dapper.BeginTransactionAsync();
+            await using (conn)
+            await using (tx)
+            {
+                try
+                {
+                    var existing = await _dapper.QueryAsync<dynamic>(conn, tx,
+                        SqlQueries.CheckMaintenancePaymentIdempotency,
+                        new { SocietyId = societyId, IdempotencyKey = idempotencyKey });
+                    if (existing.Any())
+                    {
+                        var rows = (await _dapper.QueryAsync<dynamic>(conn, tx,
+                            SqlQueries.GetAllocationsByIdempotencyKey,
+                            new { SocietyId = societyId, IdempotencyKey = idempotencyKey })).ToList();
+                        if (rows.Count == 0 || (long)rows[0].flat_id != (await ResolveFlatIdAsync(conn, tx, request.FlatPublicId, societyId)))
+                            throw new ConflictException("The idempotency key is already associated with another flat.");
+                        var billAllocs = rows.Where(r => r.bill_public_id != null)
+                            .Select(r => new MaintenancePaymentAllocation((Guid)r.bill_public_id, (decimal)r.allocated_amount, (string?)r.period)).ToList();
+                        return new MaintenancePaymentResponse
+                        {
+                            ReceiptId = rows[0].receipt_id,
+                            FlatPublicId = request.FlatPublicId,
+                            Amount = request.Amount,
+                            CashReceived = request.Amount,
+                            PaymentDate = request.PaymentDate,
+                            ReferenceNumber = request.ReferenceNumber,
+                            Notes = request.Notes,
+                            TotalPaid = billAllocs.Sum(a => a.AllocatedAmount),
+                            Allocations = billAllocs,
+                            RemainingAdvance = rows.Where(r => r.bill_id == null && r.adjustment_id == null).Sum(r => (decimal)r.allocated_amount),
+                            OutstandingAfterPayment = rows[0].outstanding_after_payment
+                        };
+                    }
+
+                    var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
+                        new { FlatPublicId = request.FlatPublicId, SocietyId = societyId })
+                        ?? throw new NotFoundException("Flat not found or does not belong to society.");
+                    var receiptId = Guid.NewGuid();
+                    var now = DateTime.UtcNow;
+
+                    var adjustments = (await _dapper.QueryAsync<AdjustmentRow>(conn, tx,
+                        SqlQueries.LockSelectedOpeningAdjustments,
+                        new { FlatId = flat.id, SocietyId = societyId, EntryType = EntryTypeCodes.OpeningBalance,
+                              AdjustmentPublicIds = adjustmentsRequested.Select(x => x.AdjustmentPublicId).ToArray() })).ToList();
+                    if (adjustments.Count != adjustmentsRequested.Count)
+                        throw new ValidationException("One or more opening-balance adjustments are invalid or do not belong to this flat.");
+                    var adjustmentMap = adjustments.ToDictionary(x => x.public_id);
+                    var openingStarting = adjustments.Sum(x => x.remaining_amount);
+                    var openingAllocated = 0m;
+
+                    var bills = (await _dapper.QueryAsync<BillRow>(conn, tx,
+                        SqlQueries.LockSelectedBillsByPublicIds,
+                        new { FlatId = flat.id, SocietyId = societyId,
+                              BillPublicIds = billsRequested.Select(x => x.BillPublicId).ToArray() })).ToList();
+                    if (bills.Count != billsRequested.Count)
+                        throw new ValidationException("One or more bills are invalid, deleted, or do not belong to this flat.");
+                    var paymentPeriod = request.PaymentDate.ToString("yyyy-MM");
+                    if (bills.Any(b => string.CompareOrdinal(b.period, paymentPeriod) > 0))
+                        throw new ValidationException("A payment cannot be allocated directly to a future bill. Record the remaining amount as advance.");
+                    var billMap = bills.ToDictionary(x => x.public_id);
+                    var billsStarting = bills.Sum(x => Math.Max(0, x.amount - x.PaidAmount));
+
+                    foreach (var item in adjustmentsRequested)
+                    {
+                        var adjustment = adjustmentMap[item.AdjustmentPublicId];
+                        if (item.Amount > adjustment.remaining_amount)
+                            throw new ValidationException("Opening-balance allocation exceeds the remaining adjustment.");
+                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.DeductAdjustmentRemainingAmount,
+                            new { AdjustmentId = adjustment.id, Allocation = item.Amount, SocietyId = societyId });
+                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment,
+                            new { SocietyId = societyId, FlatId = flat.id, ReceiptId = receiptId, BillId = (long?)null,
+                                  AdjustmentId = adjustment.id, Amount = item.Amount, PaymentDate = request.PaymentDate,
+                                  PaymentModeId = paymentModeId, ReferenceNumber = request.ReferenceNumber, ReceiptUrl = request.ReceiptUrl,
+                                  Notes = "Opening Balance Clearance", RecordedBy = userId, IdempotencyKey = idempotencyKey, Now = now,
+                                  Category = request.Category ?? "maintenance" });
+                        openingAllocated += item.Amount;
+                    }
+
+                    var billAllocations = new List<MaintenancePaymentAllocation>();
+                    var billsAllocated = 0m;
+                    foreach (var item in billsRequested)
+                    {
+                        var bill = billMap[item.BillPublicId];
+                        var available = Math.Max(0, bill.amount - bill.PaidAmount);
+                        if (item.Amount > available)
+                            throw new ValidationException($"Allocation exceeds the remaining balance for bill {bill.period}.");
+                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment,
+                            new { SocietyId = societyId, FlatId = flat.id, ReceiptId = receiptId, BillId = bill.id,
+                                  AdjustmentId = (long?)null, Amount = item.Amount, PaymentDate = request.PaymentDate,
+                                  PaymentModeId = paymentModeId, ReferenceNumber = request.ReferenceNumber, ReceiptUrl = request.ReceiptUrl,
+                                  Notes = request.Notes, RecordedBy = userId, IdempotencyKey = idempotencyKey, Now = now,
+                                  Category = request.Category ?? "maintenance" });
+                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.RecalculateBillPayment,
+                            new { BillId = bill.id, Now = now });
+                        billAllocations.Add(new MaintenancePaymentAllocation(bill.public_id, item.Amount, bill.period));
+                        billsAllocated += item.Amount;
+                    }
+
+                    if (advance > 0)
+                    {
+                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment,
+                            new { SocietyId = societyId, FlatId = flat.id, ReceiptId = receiptId, BillId = (long?)null,
+                                  AdjustmentId = (long?)null, Amount = advance, PaymentDate = request.PaymentDate,
+                                  PaymentModeId = paymentModeId, ReferenceNumber = request.ReferenceNumber, ReceiptUrl = request.ReceiptUrl,
+                                  Notes = "Advance Payment", RecordedBy = userId, IdempotencyKey = idempotencyKey, Now = now,
+                                  Category = request.Category ?? "maintenance" });
+                    }
+
+                    var outstandingAfter = (openingStarting - openingAllocated) + (billsStarting - billsAllocated) - advance;
+                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.UpdateOutstandingAfterPayment,
+                        new { SocietyId = societyId, ReceiptId = receiptId, OutstandingAfterPayment = outstandingAfter });
+                    await tx.CommitAsync();
+
+                    return new MaintenancePaymentResponse
+                    {
+                        ReceiptId = receiptId,
+                        FlatPublicId = flat.public_id,
+                        Amount = request.Amount,
+                        CashReceived = request.Amount,
+                        PaymentDate = request.PaymentDate,
+                        ReferenceNumber = request.ReferenceNumber,
+                        Notes = request.Notes,
+                        TotalPaid = billsAllocated,
+                        Allocations = billAllocations,
+                        RemainingAdvance = advance,
+                        OutstandingAfterPayment = outstandingAfter
+                    };
+                }
+                catch
+                {
+                    await tx.RollbackAsync();
+                    throw;
+                }
+            }
+        }
+
+        private async Task<long> ResolveFlatIdAsync(Npgsql.NpgsqlConnection conn, Npgsql.NpgsqlTransaction tx, Guid flatPublicId, long societyId)
+        {
+            var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
+                new { FlatPublicId = flatPublicId, SocietyId = societyId });
+            return flat?.id ?? 0;
+        }
+
         // ------------------------------------------------------------------ //
         //  Remaining interface methods                                         //
         // ------------------------------------------------------------------ //
@@ -316,7 +591,11 @@ namespace SocietyLedger.Infrastructure.Services
                 request.ReferenceNumber,
                 request.ReceiptUrl,
                 request.Notes,
-                idempotencyKey);
+                idempotencyKey,
+                request.Allocations,
+                request.OpeningBalanceAllocations,
+                request.AdvanceAmount,
+                request.Category);
             return await ProcessPaymentAsync(req, userId);
         }
 
@@ -337,7 +616,11 @@ namespace SocietyLedger.Infrastructure.Services
             var payment = await _maintenancePaymentRepo.GetByPublicIdAsync(publicId, societyId)
                 ?? throw new NotFoundException("Maintenance payment", publicId.ToString());
 
-            return MapToResponse(payment);
+            var response = MapToResponse(payment);
+            var receiptTotal = await _db.maintenance_payments
+                .Where(p => p.society_id == societyId && p.receipt_id == payment.ReceiptId && !p.is_deleted)
+                .SumAsync(p => (decimal?)p.amount) ?? payment.Amount;
+            return response with { CashReceived = receiptTotal };
         }
 
         /// <summary>
@@ -373,8 +656,12 @@ namespace SocietyLedger.Infrastructure.Services
             var payment = await _db.maintenance_payments
                 .FirstOrDefaultAsync(p => p.public_id == publicId
                                        && p.society_id == societyId
-                                       && !p.is_deleted)
+                                       && !p.is_deleted
+                                       && p.reversed_at == null)
                 ?? throw new NotFoundException("Maintenance payment", publicId.ToString());
+
+            if (request.Amount.HasValue && request.Amount.Value != payment.amount)
+                throw new ConflictException("Allocated receipt amounts cannot be edited. Reverse the whole receipt and re-record it instead.");
 
             // #10 — Block amount edits on payments that have fully settled a bill.
             //        Editing the amount would corrupt the bill's paid_amount and status.
@@ -436,35 +723,42 @@ namespace SocietyLedger.Infrastructure.Services
                                        && !p.is_deleted)
                 ?? throw new NotFoundException("Maintenance payment", publicId.ToString());
 
-            var billId = paymentEntity.bill_id;
+            var receiptId = paymentEntity.receipt_id;
 
             // Soft-delete the payment.
-            await _maintenancePaymentRepo.DeleteByPublicIdAsync(publicId, societyId);
-
-            // #2 — Reverse the bill's paid_amount and status now that this payment is removed.
-            if (billId.HasValue)
+            var (conn, tx) = await _dapper.BeginTransactionAsync();
+            await using (conn)
+            await using (tx)
             {
-                var bill = await _db.bills
-                    .FirstOrDefaultAsync(b => b.id == billId.Value && !b.is_deleted);
-
-                if (bill != null)
+                try
                 {
-                    var newPaidAmount = await _db.maintenance_payments
-                        .AsNoTracking()
-                        .Where(p => p.bill_id == billId.Value && !p.is_deleted)
-                        .SumAsync(p => (decimal?)p.amount) ?? 0m;
+                    var rows = (await _dapper.QueryAsync<ReceiptRow>(conn, tx, SqlQueries.ReceiptRows,
+                        new { SocietyId = societyId, ReceiptId = receiptId })).ToList();
+                    if (rows.Count == 0)
+                        throw new ConflictException("This receipt has already been reversed.");
 
-                    bill.paid_amount = newPaidAmount;
-                    bill.status_code = newPaidAmount <= 0m
-                        ? BillStatusCodes.Unpaid
-                        : newPaidAmount >= bill.amount
-                            ? BillStatusCodes.Paid
-                            : BillStatusCodes.Partial;
-                    bill.updated_at = DateTime.UtcNow;
+                    foreach (var adjustment in rows.Where(x => x.adjustment_id.HasValue).GroupBy(x => x.adjustment_id!.Value))
+                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.RestoreAdjustment,
+                            new { AdjustmentId = adjustment.Key, Amount = adjustment.Sum(x => x.amount), SocietyId = societyId });
 
-                    await _db.SaveChangesAsync();
+                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.ReverseReceiptRows,
+                        new { SocietyId = societyId, ReceiptId = receiptId, UserId = userId,
+                              Reason = "Whole receipt reversal", Now = DateTime.UtcNow });
+
+                    foreach (var billId in rows.Where(x => x.bill_id.HasValue).Select(x => x.bill_id!.Value).Distinct())
+                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.RecalculateBillPayment,
+                            new { BillId = billId, Now = DateTime.UtcNow });
+
+                    await tx.CommitAsync();
+                }
+                catch
+                {
+                    await tx.RollbackAsync();
+                    throw;
                 }
             }
+
+            // #2 — Reverse the bill's paid_amount and status now that this payment is removed.
         }
 
         /// <summary>
@@ -517,10 +811,12 @@ namespace SocietyLedger.Infrastructure.Services
         private static MaintenancePaymentResponse MapToResponse(MaintenancePaymentEntity p) => new()
         {
             PublicId = p.PublicId,
+            ReceiptId = p.ReceiptId,
             SocietyPublicId = p.SocietyPublicId,
             FlatPublicId = p.FlatPublicId,
             FlatNumber = p.FlatNumber,
             Amount = p.Amount,
+            CashReceived = p.CashReceived > 0 ? p.CashReceived : p.Amount,
             PaymentDate = p.PaymentDate,
             PaymentModeName = p.PaymentModeName ?? string.Empty,
             ReferenceNumber = p.ReferenceNumber,
@@ -531,7 +827,8 @@ namespace SocietyLedger.Infrastructure.Services
             Allocations = p.BillPublicId.HasValue
                 ? [new MaintenancePaymentAllocation(p.BillPublicId.Value, p.Amount, p.Period)]
                 : [],
-            OutstandingAfterPayment = p.OutstandingAfterPayment
+            OutstandingAfterPayment = p.OutstandingAfterPayment,
+            IsReversed = p.ReversedAt.HasValue
         };
 
         /// <summary>
@@ -571,6 +868,14 @@ namespace SocietyLedger.Infrastructure.Services
             public decimal PaidAmount { get; set; }
             public string status_code { get; init; } = string.Empty;
             public string period { get; init; } = string.Empty;
+        }
+
+        private sealed class ReceiptRow
+        {
+            public long id { get; init; }
+            public long? bill_id { get; init; }
+            public long? adjustment_id { get; init; }
+            public decimal amount { get; init; }
         }
     }
 }

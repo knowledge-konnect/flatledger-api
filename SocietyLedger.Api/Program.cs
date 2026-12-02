@@ -369,6 +369,8 @@ app.MapGroup(ApiRoutes.PAYMENTS)
 
 app.MapGroup(ApiRoutes.MAINTENANCE_PAYMENTS)
    .MapMaintenancePaymentRoutes(RouteGroupNames.MAINTENANCE_PAYMENT, versionSet);
+app.MapGroup(ApiRoutes.INCOME_PAYMENTS)
+   .MapIncomePaymentRoutes(RouteGroupNames.MAINTENANCE_PAYMENT, versionSet);
 
 app.MapGroup(ApiRoutes.PAYMENT_MODES)
    .MapPaymentModeRoutes(RouteGroupNames.PAYMENT_MODE, versionSet);

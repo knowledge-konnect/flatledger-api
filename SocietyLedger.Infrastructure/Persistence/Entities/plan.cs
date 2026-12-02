@@ -16,6 +16,9 @@ public partial class plan
     public string name { get; set; } = null!;
 
     [Precision(10, 2)]
+    public decimal price { get; set; }
+
+    [Precision(10, 2)]
     public decimal monthly_amount { get; set; }
 
     [StringLength(3)]

@@ -60,6 +60,11 @@ namespace SocietyLedger.Infrastructure.Services
         /// </summary>
         public async Task<OpeningBalanceStatusResponse> GetStatusAsync(long societyId)
         {
+            var confirmedNone = await _db.societies
+                .Where(s => s.id == societyId && !s.is_deleted)
+                .Select(s => s.opening_balance_confirmed_none)
+                .FirstOrDefaultAsync();
+
             // member-side opening (adjustments table)
             var memberOpening = await _db.adjustments
                 .Where(a => a.society_id == societyId
@@ -96,6 +101,7 @@ namespace SocietyLedger.Infrastructure.Services
                 return new OpeningBalanceStatusResponse
                 {
                     IsApplied = false,
+                    IsConfirmedNone = confirmedNone,
                     TransactionDate = null,
                     AuditCreatedAt = null,
                     AppliedBy = null
@@ -119,10 +125,45 @@ namespace SocietyLedger.Infrastructure.Services
             return new OpeningBalanceStatusResponse
             {
                 IsApplied = true,
+                IsConfirmedNone = false,
                 TransactionDate = source.TransactionDate,
                 AuditCreatedAt = source.AuditCreatedAt,
                 AppliedBy = userName
             };
+        }
+
+        public async Task ConfirmNoBalancesAsync(long societyId)
+        {
+            var society = await _db.societies
+                .FirstOrDefaultAsync(s => s.id == societyId && !s.is_deleted)
+                ?? throw new NotFoundException("Society", societyId.ToString());
+
+            var hasFlats = await _db.flats.AnyAsync(f => f.society_id == societyId && !f.is_deleted);
+            if (!hasFlats)
+                throw new ConflictException("Add the society flats before confirming there are no opening balances.");
+
+            var alreadyApplied = await _db.adjustments.AnyAsync(a => a.society_id == societyId
+                    && a.entry_type == EntryTypeCodes.OpeningBalance && !a.is_deleted)
+                || await _db.society_fund_ledgers.AnyAsync(f => f.society_id == societyId
+                    && f.entry_type == EntryTypeCodes.OpeningFund && !f.is_deleted!.Value);
+
+            if (alreadyApplied)
+                throw new ConflictException("Opening balances have already been entered for this society.");
+
+            society.opening_balance_confirmed_none = true;
+            society.updated_at = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
+        }
+
+        public async Task UndoNoBalancesConfirmationAsync(long societyId)
+        {
+            var society = await _db.societies
+                .FirstOrDefaultAsync(s => s.id == societyId && !s.is_deleted)
+                ?? throw new NotFoundException("Society", societyId.ToString());
+
+            society.opening_balance_confirmed_none = false;
+            society.updated_at = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
         }
 
         /// <summary>
@@ -193,7 +234,8 @@ namespace SocietyLedger.Infrastructure.Services
 
                     var flats = await _db.flats
                         .Where(f => flatPublicIds.Contains(f.public_id)
-                                 && f.society_id == societyId)
+                                 && f.society_id == societyId
+                                 && !f.is_deleted)
                         .ToDictionaryAsync(f => f.public_id);
 
                     foreach (var item in request.Items!.Where(i => i.Amount != 0))
@@ -231,6 +273,10 @@ namespace SocietyLedger.Infrastructure.Services
                         auditNow:        now));
                 }
 
+                await _db.SaveChangesAsync();
+                var societyRecord = await _db.societies.FirstAsync(s => s.id == societyId);
+                societyRecord.opening_balance_confirmed_none = false;
+                societyRecord.updated_at = DateTime.UtcNow;
                 await _db.SaveChangesAsync();
                 await transaction.CommitAsync();
 

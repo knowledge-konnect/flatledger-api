@@ -240,16 +240,20 @@ namespace SocietyLedger.Infrastructure.Services
             var societyId = await _userContext.GetSocietyIdAsync(userId);
 
             // Get flat by publicId and verify it belongs to user's society
-            var flat = await _db.flats.FirstOrDefaultAsync(f => f.public_id == publicId && f.society_id == societyId);
+            var flat = await _db.flats.AsNoTracking().FirstOrDefaultAsync(f => f.public_id == publicId && f.society_id == societyId);
             if (flat == null)
                 throw new NotFoundException("Flat", publicId.ToString());
 
             var flatId = flat.id;
             var ledgerEntries = new List<FlatLedgerEntryDto>();
 
-            // Get all adjustments for the flat (maintenance charges, opening balance, etc.)
-            var adjustmentsQuery = _db.adjustments
-                .Where(a => a.flat_id == flatId && !a.is_deleted);
+            // Opening-balance adjustments are ledger entries. Monthly maintenance
+            // charges come from bills; including legacy monthly adjustments here
+            // would double-count charges after bill generation.
+            var adjustmentsQuery = _db.adjustments.AsNoTracking()
+                .Where(a => a.flat_id == flatId
+                         && a.entry_type == EntryTypeCodes.OpeningBalance
+                         && !a.is_deleted);
 
             if (startDate.HasValue)
                 adjustmentsQuery = adjustmentsQuery.Where(a => a.created_at >= startDate.Value);
@@ -259,10 +263,19 @@ namespace SocietyLedger.Infrastructure.Services
             var adjustments = await adjustmentsQuery
                 .OrderBy(a => a.created_at)
                 .ToListAsync();
+            var openingBalances = adjustments
+                .Where(a => a.remaining_amount > 0)
+                .Select(a => new FlatLedgerOpeningBalanceDto
+                {
+                    AdjustmentPublicId = a.public_id,
+                    Description = a.reason,
+                    RemainingAmount = a.remaining_amount
+                })
+                .ToList();
 
             // Get all payments for the flat
-            var paymentsQuery = _db.maintenance_payments
-                .Where(p => p.flat_id == flatId && !p.is_deleted);
+            var paymentsQuery = _db.maintenance_payments.AsNoTracking()
+                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null);
 
             if (startDate.HasValue)
                 paymentsQuery = paymentsQuery.Where(p => p.payment_date >= startDate.Value);
@@ -277,15 +290,22 @@ namespace SocietyLedger.Infrastructure.Services
             decimal openingBalance = 0;
             if (startDate.HasValue)
             {
-                var adjustmentsBefore = await _db.adjustments
+                var adjustmentsBefore = await _db.adjustments.AsNoTracking()
                     .Where(a => a.flat_id == flatId && a.created_at < startDate.Value && !a.is_deleted)
                     .SumAsync(a => (decimal?)a.amount) ?? 0;
 
-                var paymentsBefore = await _db.maintenance_payments
-                    .Where(p => p.flat_id == flatId && p.payment_date < startDate.Value && !p.is_deleted)
+                var paymentsBefore = await _db.maintenance_payments.AsNoTracking()
+                    .Where(p => p.flat_id == flatId && p.payment_date < startDate.Value && !p.is_deleted && p.reversed_at == null)
                     .SumAsync(p => (decimal?)p.amount) ?? 0;
 
-                openingBalance = adjustmentsBefore - paymentsBefore;
+                var billsBefore = await _db.bills.AsNoTracking()
+                    .Where(b => b.flat_id == flatId
+                             && b.generated_at < startDate.Value
+                             && !b.is_deleted
+                             && b.status_code != BillStatusCodes.Cancelled)
+                    .SumAsync(b => (decimal?)b.amount) ?? 0;
+
+                openingBalance = adjustmentsBefore + billsBefore - paymentsBefore;
             }
 
             // Add adjustment entries
@@ -310,6 +330,58 @@ namespace SocietyLedger.Infrastructure.Services
                     Balance = 0, // Will be calculated below
                     Description = adj.reason,
                     ReferenceNumber = null
+                });
+            }
+
+            var billsQuery = _db.bills.AsNoTracking()
+                .Where(b => b.flat_id == flatId
+                         && !b.is_deleted
+                         && b.status_code != BillStatusCodes.Cancelled);
+            if (startDate.HasValue)
+                billsQuery = billsQuery.Where(b => b.generated_at >= startDate.Value);
+            if (endDate.HasValue)
+                billsQuery = billsQuery.Where(b => b.generated_at <= endDate.Value);
+
+            var bills = await billsQuery.OrderBy(b => b.generated_at).ToListAsync();
+            var billIds = bills.Select(b => b.id).ToArray();
+            var activeAllocations = billIds.Length == 0
+                ? new Dictionary<long, decimal>()
+                : await _db.maintenance_payments
+                    .Where(p => p.bill_id.HasValue
+                             && billIds.Contains(p.bill_id.Value)
+                             && !p.is_deleted
+                             && p.reversed_at == null
+                             && p.adjustment_id == null)
+                    .GroupBy(p => p.bill_id!.Value)
+                    .Select(g => new { BillId = g.Key, Amount = g.Sum(p => p.amount) })
+                    .ToDictionaryAsync(x => x.BillId, x => x.Amount);
+
+            var ledgerBills = bills.Select(b =>
+            {
+                var paid = activeAllocations.GetValueOrDefault(b.id);
+                return new FlatLedgerBillDto
+                {
+                    BillPublicId = b.public_id,
+                    Period = b.period,
+                    Amount = b.amount,
+                    PaidAmount = paid,
+                    BalanceAmount = Math.Max(b.amount - paid, 0m),
+                    StatusCode = b.status_code
+                };
+            }).ToList();
+            foreach (var bill in bills)
+            {
+                ledgerEntries.Add(new FlatLedgerEntryDto
+                {
+                    Date = bill.generated_at,
+                    EntryType = "maintenance",
+                    Period = bill.period,
+                    Charge = bill.amount,
+                    Payment = 0,
+                    Balance = 0,
+                    Description = $"Maintenance bill - {bill.period}",
+                    ReferenceNumber = null,
+                    BillPublicId = bill.public_id
                 });
             }
 
@@ -348,7 +420,17 @@ namespace SocietyLedger.Infrastructure.Services
                 OwnerName = flat.owner_name,
                 OpeningBalance = openingBalance,
                 ClosingBalance = runningBalance,
-                Entries = ledgerEntries
+                Entries = ledgerEntries,
+                Bills = ledgerBills,
+                OpeningBalances = openingBalances,
+                TotalOutstanding = ledgerBills.Sum(b => b.BalanceAmount),
+                TotalAdvance = await _db.maintenance_payments
+                    .Where(p => p.flat_id == flatId
+                             && !p.is_deleted
+                             && p.reversed_at == null
+                             && p.bill_id == null
+                             && p.adjustment_id == null)
+                    .SumAsync(p => (decimal?)p.amount) ?? 0m
             };
         }
 
@@ -359,7 +441,7 @@ namespace SocietyLedger.Infrastructure.Services
         {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
 
-            var flat = await _db.flats
+            var flat = await _db.flats.AsNoTracking()
                 .FirstOrDefaultAsync(f => f.public_id == publicId
                                        && f.society_id == societyId
                                        && !f.is_deleted);
@@ -377,28 +459,40 @@ namespace SocietyLedger.Infrastructure.Services
             //  Bill Outstanding
             var billOutstanding = await _db.bills
                 .Where(b => b.flat_id == flat.id
-                         && !b.is_deleted)
-                .SumAsync(b => (decimal?)(b.amount - b.paid_amount)) ?? 0;
+                         && !b.is_deleted
+                         && b.status_code != BillStatusCodes.Cancelled)
+                .Select(b => new
+                {
+                    b.amount,
+                    allocated = _db.maintenance_payments
+                        .Where(p => p.bill_id == b.id
+                                 && !p.is_deleted
+                                 && p.reversed_at == null
+                                 && p.adjustment_id == null)
+                        .Sum(p => (decimal?)p.amount) ?? 0m
+                })
+                .ToListAsync();
+            var billOutstandingAmount = billOutstanding.Sum(b => Math.Max(b.amount - b.allocated, 0m));
 
             // Total Charges (optional for UI)
             var totalCharges = await _db.bills
-                .Where(b => b.flat_id == flat.id && !b.is_deleted)
+                .Where(b => b.flat_id == flat.id && !b.is_deleted && b.status_code != BillStatusCodes.Cancelled)
                 .SumAsync(b => (decimal?)b.amount) ?? 0;
 
             // Total Payments (for display only)
             var totalPayments = await _db.maintenance_payments
-                .Where(p => p.flat_id == flat.id && !p.is_deleted)
-                .SumAsync(p => (decimal?)p.amount) ?? 0;
-
-            var totalOutstanding = openingBalanceRemaining + billOutstanding;
+                .Where(p => p.flat_id == flat.id && !p.is_deleted && p.reversed_at == null)
+                .GroupBy(p => p.receipt_id)
+                .Select(g => (decimal?)g.Sum(p => p.amount))
+                .SumAsync() ?? 0;
 
             _logger.LogInformation("Financial summary retrieved for flat {PublicId}", publicId);
 
             return new FlatFinancialSummaryResponse
             {
                 OpeningBalanceRemaining = openingBalanceRemaining,
-                BillOutstanding = billOutstanding,
-                TotalOutstanding = totalOutstanding,
+                BillOutstanding = billOutstandingAmount,
+                TotalOutstanding = openingBalanceRemaining + billOutstandingAmount,
                 TotalCharges = totalCharges,
                 TotalPayments = totalPayments
             };

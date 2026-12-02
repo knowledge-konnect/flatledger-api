@@ -6,6 +6,7 @@ using SocietyLedger.Domain.Constants;
 using SocietyLedger.Domain.Exceptions;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using Microsoft.Extensions.Logging;
 
 namespace SocietyLedger.Api.Authorization
 {
@@ -17,13 +18,16 @@ namespace SocietyLedger.Api.Authorization
     {
         private readonly ISubscriptionService _subscriptionService;
         private readonly IHttpContextAccessor _httpContextAccessor;
+        private readonly ILogger<SubscriptionAuthorizationHandler> _logger;
 
         public SubscriptionAuthorizationHandler(
             ISubscriptionService subscriptionService,
-            IHttpContextAccessor httpContextAccessor)
+            IHttpContextAccessor httpContextAccessor,
+            ILogger<SubscriptionAuthorizationHandler> logger)
         {
             _subscriptionService = subscriptionService;
             _httpContextAccessor = httpContextAccessor;
+            _logger = logger;
         }
 
         protected override async Task HandleRequirementAsync(
@@ -65,9 +69,12 @@ namespace SocietyLedger.Api.Authorization
                 // Deny access for expired trials or other statuses
                 context.Fail();
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // If there's an error checking subscription, deny access for security
+                _logger.LogError(ex,
+                    "Failed to check subscription access for user {UserId}. CorrelationId: {CorrelationId}",
+                    userId, httpContext.TraceIdentifier);
                 context.Fail();
             }
         }

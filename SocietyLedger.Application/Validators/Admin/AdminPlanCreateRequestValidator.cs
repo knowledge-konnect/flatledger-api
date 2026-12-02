@@ -10,8 +10,8 @@ namespace SocietyLedger.Application.Validators.Admin
             RuleFor(x => x.Name)
                 .NotEmpty().WithMessage("Plan name is required.")
                 .MaximumLength(100);
-            RuleFor(x => x.MonthlyAmount)
-                .GreaterThanOrEqualTo(0).WithMessage("Monthly amount must be non-negative.");
+            RuleFor(x => x.Price)
+                .GreaterThan(0).WithMessage("Price must be greater than zero.");
             RuleFor(x => x.Currency)
                 .NotEmpty().WithMessage("Currency is required.")
                 .Length(3).WithMessage("Currency must be a 3-letter code.");

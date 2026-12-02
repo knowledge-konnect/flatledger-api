@@ -62,7 +62,7 @@ namespace SocietyLedger.Api.Endpoints
         Summary = "Get all Flats for Current Society",
         Description = "Fetches the list of all flats that belong to the authenticated user's society."
     )]
-            async (IFlatService service, IUserRepository userRepository, HttpContext ctx) =>
+            async (IFlatService service, IUserContext userContext, HttpContext ctx) =>
     {
         var userId = ctx.GetUserId();
         if (userId == 0)
@@ -72,16 +72,7 @@ namespace SocietyLedger.Api.Endpoints
             return Results.Json(errorResponse, statusCode: 401);
         }
 
-        // Get user to extract societyId
-        var user = await userRepository.GetByIdAsync(userId);
-        if (user == null || !user.IsActive)
-        {
-            Log.Warning("Flat list request by inactive or non-existent user {UserId}", userId);
-            var errorResponse = ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "User not found or inactive", ctx.TraceIdentifier);
-            return Results.Json(errorResponse, statusCode: 401);
-        }
-
-        var societyId = user.SocietyId;
+        var societyId = await userContext.GetSocietyIdAsync(userId);
         var flats = await service.GetBySocietyIdAsync(societyId);
 
         if (flats == null || !flats.Any())

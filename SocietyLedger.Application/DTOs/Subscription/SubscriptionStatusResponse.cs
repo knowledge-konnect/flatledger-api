@@ -8,6 +8,7 @@ namespace SocietyLedger.Application.DTOs.Subscription
         public bool AccessAllowed { get; set; }
         public string? PlanName { get; set; }
         public decimal? MonthlyAmount { get; set; }
+        public int? DurationMonths { get; set; }
         public string? Currency { get; set; }
     }
 }

@@ -31,7 +31,7 @@ namespace SocietyLedger.Api.Endpoints
             [SwaggerOperation(
                     Summary = "Create maintenance payment",
                     Description = """
-                        Records a maintenance payment and allocates it to the outstanding bills for the flat (current month first). Idempotency is enforced via the Idempotency-Key header (checked in maintenance_payments). Duplicate keys return the original result without writing new data. Entire allocation is transaction-safe. Any unallocated amount is reported as remainingAdvance. Payment date must be in the current month or future.
+                        Records a maintenance payment and allocates it to the outstanding bills for the flat. Idempotency is enforced via the Idempotency-Key header (checked in maintenance_payments). Duplicate keys return the original result without writing new data. Entire allocation is transaction-safe. Any unallocated amount is reported as remainingAdvance. Historical dates are supported for correction and audit; future dates remain invalid.
                         """
                 )]
             async ([FromBody] MaintenancePaymentRequest request, IMaintenancePaymentService paymentService, HttpContext ctx) =>
@@ -55,14 +55,6 @@ namespace SocietyLedger.Api.Endpoints
                     if (request.Amount <= 0)
                     {
                         var errorResponse = ErrorResponse.Create(ErrorCodes.VALIDATION_FAILED, "Amount must be positive", ctx.TraceIdentifier);
-                        return Results.Json(errorResponse, statusCode: 400);
-                    }
-
-                    // Validate payment date is not in previous months
-                    var currentMonthStart = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-                    if (request.PaymentDate < currentMonthStart)
-                    {
-                        var errorResponse = ErrorResponse.Create(ErrorCodes.VALIDATION_FAILED, "Payment date cannot be in a previous month", ctx.TraceIdentifier);
                         return Results.Json(errorResponse, statusCode: 400);
                     }
 
@@ -92,6 +84,12 @@ namespace SocietyLedger.Api.Endpoints
                         Log.Warning(ex, "Maintenance payment validation error");
                         var errorResponse = ErrorResponse.Create(ErrorCodes.VALIDATION_FAILED, ex.Message, ctx.TraceIdentifier);
                         return Results.Json(errorResponse, statusCode: 400);
+                    }
+                    catch (ConflictException ex)
+                    {
+                        Log.Warning(ex, "Maintenance payment conflict");
+                        var errorResponse = ErrorResponse.Create(ErrorCodes.RESOURCE_CONFLICT, ex.Message, ctx.TraceIdentifier);
+                        return Results.Json(errorResponse, statusCode: 409);
                     }
                     catch (Exception ex)
                     {
@@ -191,24 +189,13 @@ namespace SocietyLedger.Api.Endpoints
                 [Authorize]
             [SwaggerOperation(
                     Summary = "Update maintenance payment",
-                    Description = "Updates an existing maintenance payment. If PaymentDate is provided, it must be in the current month or future."
+                    Description = "Updates an existing maintenance payment. Historical dates are allowed when they are not earlier than the society onboarding date."
                 )]
             async (Guid publicId, [FromBody] UpdateMaintenancePaymentRequest request, IMaintenancePaymentService paymentService, HttpContext ctx) =>
                 {
                     var userId = ctx.GetUserId();
                     if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
                         return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
-
-                    // Validate payment date if provided
-                    if (request.PaymentDate.HasValue)
-                    {
-                        var currentMonthStart = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-                        if (request.PaymentDate.Value < currentMonthStart)
-                        {
-                            var errorResponse = ErrorResponse.Create(ErrorCodes.VALIDATION_FAILED, "Payment date cannot be in a previous month", ctx.TraceIdentifier);
-                            return Results.Json(errorResponse, statusCode: 400);
-                        }
-                    }
 
                     var result = await paymentService.UpdateMaintenancePaymentAsync(publicId, userId, request);
                     return Results.Ok(ApiResponse<MaintenancePaymentResponse>.Success(result, "Maintenance payment updated successfully"));

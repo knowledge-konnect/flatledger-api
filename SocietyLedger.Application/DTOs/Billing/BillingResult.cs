@@ -15,6 +15,14 @@ namespace SocietyLedger.Application.DTOs.Billing
         /// <summary>Number of flats skipped because a bill for the same period already existed (idempotency).</summary>
         public int BillsSkipped { get; init; }
 
+        public int ExistingBills { get; init; }
+
+        public int FailedBills { get; init; }
+
+        public decimal TotalBilledAmount { get; init; }
+
+        public IReadOnlyList<long> MissingFlatIds { get; init; } = Array.Empty<long>();
+
         /// <summary>Number of societies that failed to process. Other societies are unaffected.</summary>
         public int FailedSocieties { get; init; }
 

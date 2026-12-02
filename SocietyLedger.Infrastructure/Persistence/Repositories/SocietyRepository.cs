@@ -50,6 +50,25 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             return entity?.ToDomain();
         }
 
+        public async Task<Society?> UpdateProfileAsync(Guid publicId, string name, string? address, string? city,
+            string? state, string? country, string? pincode)
+        {
+            var entity = await _db.societies.FirstOrDefaultAsync(s => s.public_id == publicId && !s.is_deleted);
+            if (entity is null) return null;
+
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException("Society name cannot be empty.", nameof(name));
+
+            entity.name = name.Trim();
+            entity.address = address;
+            entity.city = city;
+            entity.state = state;
+            entity.pincode = pincode;
+            entity.updated_at = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
+            return entity.ToDomain();
+        }
+
         public async Task SaveChangesAsync() => await _db.SaveChangesAsync();
     }
 }

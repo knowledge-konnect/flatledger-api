@@ -10,5 +10,6 @@
 
         public string? SocietyName { get; set; }
         public string? SocietyAddress { get; set; }
+        public Guid? PlanId { get; set; }
     }
 }

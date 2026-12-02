@@ -29,13 +29,40 @@ namespace SocietyLedger.Application.DTOs.Dashboard
         [JsonPropertyName("total_collected")]
         public decimal TotalCollected { get; set; }
 
+        [JsonPropertyName("cash_received")]
+        public decimal CashReceived { get; set; }
+
+        [JsonPropertyName("other_income")]
+        public decimal OtherIncome { get; set; }
+
         [JsonPropertyName("bill_outstanding")]
         public decimal BillOutstanding { get; set; }
+
+        [JsonPropertyName("period_bill_outstanding")]
+        public decimal PeriodBillOutstanding { get; set; }
+
+        [JsonPropertyName("period_fund_inflow")]
+        public decimal PeriodFundInflow { get; set; }
+
+        [JsonPropertyName("period_fund_outflow")]
+        public decimal PeriodFundOutflow { get; set; }
+
+        [JsonPropertyName("opening_fund_balance")]
+        public decimal OpeningFundBalance { get; set; }
+
+        [JsonPropertyName("closing_fund_balance")]
+        public decimal ClosingFundBalance { get; set; }
+
+        [JsonPropertyName("present_balance")]
+        public decimal PresentBalance { get; set; }
 
         [JsonPropertyName("opening_dues_remaining")]
         public decimal OpeningDuesRemaining { get; set; }
 
         [JsonPropertyName("total_member_outstanding")]
         public decimal TotalMemberOutstanding { get; set; }
+
+        [JsonPropertyName("pending_flats_count")]
+        public int PendingFlatsCount { get; set; }
     }
 }

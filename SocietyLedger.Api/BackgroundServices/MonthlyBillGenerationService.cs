@@ -8,15 +8,13 @@ using Microsoft.Extensions.Logging;
 namespace SocietyLedger.Api.BackgroundServices
 {
     /// <summary>
-    /// Background service that checks daily if today is the 1st of the month and triggers monthly bill generation.
-    /// Ensures bill generation runs only once per day.
+    /// Checks daily and reconciles the current India billing period. Re-running is safe.
     /// </summary>
     public class MonthlyBillGenerationService : BackgroundService
     {
         private readonly IServiceProvider _serviceProvider;
         private readonly ILogger<MonthlyBillGenerationService> _logger;
         private readonly IConfiguration _configuration;
-        private DateTime _lastRunDate = DateTime.MinValue;
         private readonly int _maxRetryAttempts;
         private readonly TimeSpan _retryDelay;
 
@@ -33,10 +31,9 @@ namespace SocietyLedger.Api.BackgroundServices
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                var now = DateTime.Now;
-                if (now.Day == 1 && _lastRunDate.Date != now.Date)
+                var now = DateTimeOffset.UtcNow;
+                try
                 {
-                    _logger.LogInformation("Monthly bill generation triggered on {Date}", now);
                     int attempt = 0;
                     bool success = false;
                     Exception? lastException = null;
@@ -49,11 +46,13 @@ namespace SocietyLedger.Api.BackgroundServices
                             {
                                 // Use IBillingService to generate bills for all societies for the current month
                                 var billingService = scope.ServiceProvider.GetRequiredService<SocietyLedger.Application.Interfaces.Services.IBillingService>();
-                                var billingMonth = new DateTime(now.Year, now.Month, 1);
-                                await billingService.GenerateMonthlyBillsAsync(billingMonth);
+                                var period = SocietyLedger.Infrastructure.Services.BillingService.GetCurrentIndiaPeriod();
+                                var billingMonth = DateTime.ParseExact(period, "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+                                var result = await billingService.GenerateMonthlyBillsAsync(billingMonth);
+                                if (!result.Success)
+                                    throw new InvalidOperationException(result.ErrorMessage ?? "Monthly billing had partial failures.");
                             }
-                            _logger.LogInformation("Monthly bill generation succeeded on attempt {Attempt}", attempt);
-                            _lastRunDate = now.Date;
+                            _logger.LogInformation("Monthly billing reconciliation succeeded on attempt {Attempt} at {UtcNow}", attempt, DateTimeOffset.UtcNow);
                             success = true;
                         }
                         catch (Exception ex)
@@ -80,20 +79,11 @@ namespace SocietyLedger.Api.BackgroundServices
                         _logger.LogCritical(lastException, "Monthly bill generation failed after {MaxRetryAttempts} attempts.", _maxRetryAttempts);
                     }
                 }
-                // Sleep until the next day (midnight)
-                var tomorrow = now.Date.AddDays(1);
-                var delay = tomorrow - now;
-                await Task.Delay(delay, stoppingToken);
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception ex) { _logger.LogError(ex, "Unexpected error during daily billing reconciliation."); }
+                await Task.Delay(TimeSpan.FromHours(24), stoppingToken);
             }
         }
     }
 
-    /// <summary>
-    /// Example interface for monthly bill generation service.
-    /// Implement this in your application layer.
-    /// </summary>
-    public interface IMonthlyBillService
-    {
-        Task GenerateMonthlyBillsAsync(CancellationToken cancellationToken);
-    }
 }

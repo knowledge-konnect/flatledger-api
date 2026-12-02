@@ -28,6 +28,7 @@ namespace SocietyLedger.Infrastructure.Services.Admin
                 {
                     Id = p.id,
                     Name = p.name,
+                    Price = p.price,
                     MonthlyAmount = p.monthly_amount,
                     Currency = p.currency,
                     IsActive = p.is_active,
@@ -46,6 +47,7 @@ namespace SocietyLedger.Infrastructure.Services.Admin
             {
                 Id = p.id,
                 Name = p.name,
+                Price = p.price,
                 MonthlyAmount = p.monthly_amount,
                 Currency = p.currency,
                 IsActive = p.is_active,
@@ -62,7 +64,8 @@ namespace SocietyLedger.Infrastructure.Services.Admin
             {
                 id = Guid.NewGuid(),
                 name = request.Name,
-                monthly_amount = request.MonthlyAmount,
+                price = request.Price,
+                monthly_amount = request.Price / request.DurationMonths,
                 currency = request.Currency,
                 is_active = true,
                 created_at = DateTime.UtcNow,
@@ -78,7 +81,8 @@ namespace SocietyLedger.Infrastructure.Services.Admin
             var plan = await _db.plans.FirstOrDefaultAsync(x => x.id == id);
             if (plan == null) throw new NotFoundException("Plan", id.ToString());
             plan.name = request.Name;
-            plan.monthly_amount = request.MonthlyAmount;
+            plan.price = request.Price;
+            plan.monthly_amount = request.Price / request.DurationMonths;
             plan.currency = request.Currency;
             plan.is_active = request.IsActive;
             plan.duration_months = request.DurationMonths;
