@@ -6,10 +6,13 @@ using Serilog;
 using SocietyLedger.Api.Extensions;
 using SocietyLedger.Api.Filters;
 using SocietyLedger.Application.DTOs.MaintenancePayment;
+using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
+using SocietyLedger.Domain.Exceptions;
 using SocietyLedger.Shared;
 using Swashbuckle.AspNetCore.Annotations;
+using System.Text.RegularExpressions;
 
 namespace SocietyLedger.Api.Endpoints
 {
@@ -28,15 +31,21 @@ namespace SocietyLedger.Api.Endpoints
             [SwaggerOperation(
                     Summary = "Create maintenance payment",
                     Description = """
-                        Records a maintenance payment and allocates it to the outstanding bills for the flat (current month first). Idempotency is enforced via the Idempotency-Key header (checked in maintenance_payments). Duplicate keys return the original result without writing new data. Entire allocation is transaction-safe. Any unallocated amount is reported as remainingAdvance. Payment date must be within the current financial year (on or after 1 Apr of the current FY) and not before the society onboarding date.
+                        Records a maintenance payment and allocates it to the outstanding bills for the flat. Idempotency is enforced via the Idempotency-Key header (checked in maintenance_payments). Duplicate keys return the original result without writing new data. Entire allocation is transaction-safe. Any unallocated amount is reported as remainingAdvance. Historical dates are supported for correction and audit; future dates remain invalid.
                         """
                 )]
             async ([FromBody] MaintenancePaymentRequest request, IMaintenancePaymentService paymentService, HttpContext ctx) =>
                 {
                     var userId = ctx.GetUserId();
+                    if (userId == 0)
+                    {
+                        Log.Warning("Unauthorized maintenance payment create request - invalid user ID");
+                        var errorResponse = ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "Invalid or missing authentication token", ctx.TraceIdentifier);
+                        return Results.Json(errorResponse, statusCode: 401);
+                    }
 
                     if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
-                        return Results.Json(ErrorResponse.Create(ErrorCodes.FORBIDDEN, "You do not have permission to perform this action.", ctx.TraceIdentifier), statusCode: 403);
+                        return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
 
                     if (request == null)
                     {
@@ -49,33 +58,46 @@ namespace SocietyLedger.Api.Endpoints
                         return Results.Json(errorResponse, statusCode: 400);
                     }
 
-                    // Payments cannot be backdated before the start of the current financial year (India FY: Apr 1 – Mar 31).
-                    var utcNow = DateTime.UtcNow;
-                    var fyStartYear = utcNow.Month >= 4 ? utcNow.Year : utcNow.Year - 1;
-                    var fyStart = new DateTime(fyStartYear, 4, 1, 0, 0, 0, DateTimeKind.Utc);
-                    if (request.PaymentDate < fyStart)
-                    {
-                        var errorResponse = ErrorResponse.Create(ErrorCodes.VALIDATION_FAILED,
-                            $"Payment date cannot be before the start of the current financial year ({fyStart:dd MMM yyyy}).",
-                            ctx.TraceIdentifier);
-                        return Results.Json(errorResponse, statusCode: 400);
-                    }
-
-                    // Prefer the Idempotency-Key header; fall back to the body field; generate one if absent.
+                    // Resolve idempotency key: header → body → auto-generated
                     var idempotencyKey =
                         ctx.Request.Headers["Idempotency-Key"].FirstOrDefault()
                         ?? request.IdempotencyKey
                         ?? Guid.NewGuid().ToString();
 
                     var effectiveRequest = request with { IdempotencyKey = idempotencyKey };
-                    var result = await paymentService.ProcessPaymentAsync(effectiveRequest, userId);
-                    Log.Information(
-                        "Maintenance payment processed: userId={UserId} flat={FlatId} totalPaid={TotalPaid} advance={Advance}",
-                        userId, request.FlatPublicId, result.TotalPaid, result.RemainingAdvance);
-                    return Results.Ok(ApiResponse<MaintenancePaymentResponse>.Success(result, "Maintenance payment processed successfully"));
+                    try
+                    {
+                        var result = await paymentService.ProcessPaymentAsync(effectiveRequest, userId);
+                        Log.Information(
+                            "Maintenance payment processed: userId={UserId} flat={FlatId} totalPaid={TotalPaid} advance={Advance}",
+                            userId, request.FlatPublicId, result.TotalPaid, result.RemainingAdvance);
+                        return Results.Ok(ApiResponse<MaintenancePaymentResponse>.Success(result, "Maintenance payment processed successfully"));
+                    }
+                    catch (NotFoundException ex)
+                    {
+                        Log.Warning(ex, "Maintenance payment error: not found");
+                        var errorResponse = ErrorResponse.Create(ErrorCodes.RESOURCE_NOT_FOUND, ex.Message, ctx.TraceIdentifier);
+                        return Results.Json(errorResponse, statusCode: 404);
+                    }
+                    catch (ValidationException ex)
+                    {
+                        Log.Warning(ex, "Maintenance payment validation error");
+                        var errorResponse = ErrorResponse.Create(ErrorCodes.VALIDATION_FAILED, ex.Message, ctx.TraceIdentifier);
+                        return Results.Json(errorResponse, statusCode: 400);
+                    }
+                    catch (ConflictException ex)
+                    {
+                        Log.Warning(ex, "Maintenance payment conflict");
+                        var errorResponse = ErrorResponse.Create(ErrorCodes.RESOURCE_CONFLICT, ex.Message, ctx.TraceIdentifier);
+                        return Results.Json(errorResponse, statusCode: 409);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Maintenance payment processing failed");
+                        var errorResponse = ErrorResponse.Create(ErrorCodes.INTERNAL_SERVER_ERROR, "An error occurred while processing the payment", ctx.TraceIdentifier);
+                        return Results.Json(errorResponse, statusCode: 500);
+                    }
                 })
-            .AddEndpointFilter<SubscriptionActiveFilter>()
-            .AddEndpointFilter<ViewerForbiddenFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
@@ -88,22 +110,23 @@ namespace SocietyLedger.Api.Endpoints
 
             // Get all maintenance payments for society
             app.MapGet("/",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
             [SwaggerOperation(
                     Summary = "Get maintenance payments",
-                    Description = "Retrieves maintenance payments for the society. Optionally filter by period (YYYY-MM). Paginated — defaults: page=1, pageSize=20, max pageSize=100."
+                    Description = "Retrieves all maintenance payments for the society. Optionally filter by period (YYYY-MM)."
                 )]
-            async ([FromQuery] string? period, [FromQuery] int page, [FromQuery] int pageSize,
-                   IMaintenancePaymentService paymentService, HttpContext ctx) =>
+            async ([FromQuery] string? period, IMaintenancePaymentService paymentService, HttpContext ctx) =>
                 {
                     var userId = ctx.GetUserId();
-                    if (!string.IsNullOrEmpty(period) && !ValidationPatterns.BillingPeriod.IsMatch(period))
-                        return Results.BadRequest("Invalid period format. Use YYYY-MM");
+                    if (!string.IsNullOrEmpty(period))
+                    {
+                        if (!Regex.IsMatch(period, @"^\d{4}-\d{2}$"))
+                        {
+                            return Results.BadRequest("Invalid period format. Use YYYY-MM");
+                        }
+                    }
 
-                    var result = await paymentService.GetMaintenancePaymentsBySocietyAsync(
-                        userId, period,
-                        page < 1 ? 1 : page,
-                        Math.Min(pageSize < 1 ? 20 : pageSize, 100));
+                    var result = await paymentService.GetMaintenancePaymentsBySocietyAsync(userId, period);
 
                     return Results.Ok(ApiResponse<ListMaintenancePaymentsResponse>.Success(
                         new ListMaintenancePaymentsResponse(result.ToList()),
@@ -119,7 +142,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // Get maintenance payment by ID
             app.MapGet("/{publicId:guid}",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
             [SwaggerOperation(
                     Summary = "Get maintenance payment by ID",
                     Description = "Retrieves a specific maintenance payment by its public ID."
@@ -140,7 +163,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // Get maintenance payments by flat
             app.MapGet("/flat/{flatPublicId:guid}",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
             [SwaggerOperation(
                     Summary = "Get maintenance payments by flat",
                     Description = "Retrieves all maintenance payments for a specific flat."
@@ -166,34 +189,18 @@ namespace SocietyLedger.Api.Endpoints
                 [Authorize]
             [SwaggerOperation(
                     Summary = "Update maintenance payment",
-                    Description = "Updates an existing maintenance payment. If PaymentDate is provided, it must be within the current financial year (on or after 1 Apr of the current FY)."
+                    Description = "Updates an existing maintenance payment. Historical dates are allowed when they are not earlier than the society onboarding date."
                 )]
             async (Guid publicId, [FromBody] UpdateMaintenancePaymentRequest request, IMaintenancePaymentService paymentService, HttpContext ctx) =>
                 {
                     var userId = ctx.GetUserId();
                     if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
-                        return Results.Json(ErrorResponse.Create(ErrorCodes.FORBIDDEN, "You do not have permission to perform this action.", ctx.TraceIdentifier), statusCode: 403);
-
-                    if (request.PaymentDate.HasValue)
-                    {
-                        var utcNow = DateTime.UtcNow;
-                        var fyStartYear = utcNow.Month >= 4 ? utcNow.Year : utcNow.Year - 1;
-                        var fyStart = new DateTime(fyStartYear, 4, 1, 0, 0, 0, DateTimeKind.Utc);
-                        if (request.PaymentDate.Value < fyStart)
-                        {
-                            var errorResponse = ErrorResponse.Create(ErrorCodes.VALIDATION_FAILED,
-                                $"Payment date cannot be before the start of the current financial year ({fyStart:dd MMM yyyy}).",
-                                ctx.TraceIdentifier);
-                            return Results.Json(errorResponse, statusCode: 400);
-                        }
-                    }
+                        return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
 
                     var result = await paymentService.UpdateMaintenancePaymentAsync(publicId, userId, request);
                     return Results.Ok(ApiResponse<MaintenancePaymentResponse>.Success(result, "Maintenance payment updated successfully"));
                 })
             .AddEndpointFilter<FluentValidationFilter<UpdateMaintenancePaymentRequest>>()
-            .AddEndpointFilter<SubscriptionActiveFilter>()
-            .AddEndpointFilter<ViewerForbiddenFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
@@ -213,12 +220,10 @@ namespace SocietyLedger.Api.Endpoints
                 {
                     var userId = ctx.GetUserId();
                     if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
-                        return Results.Json(ErrorResponse.Create(ErrorCodes.FORBIDDEN, "You do not have permission to perform this action.", ctx.TraceIdentifier), statusCode: 403);
+                        return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
                     await paymentService.DeleteMaintenancePaymentAsync(publicId, userId);
                     return Results.Ok(ApiResponse<EmptyResponse>.Success(null, "Maintenance payment deleted successfully"));
                 })
-            .AddEndpointFilter<SubscriptionActiveFilter>()
-            .AddEndpointFilter<ViewerForbiddenFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
@@ -229,7 +234,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // Get maintenance summary for period
             app.MapGet("/summary",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
             [SwaggerOperation(
                     Summary = "Get maintenance summary",
                     Description = "Retrieves maintenance charges and collection summary for a given period."
@@ -240,7 +245,7 @@ namespace SocietyLedger.Api.Endpoints
 
                     if (userId == 0)
                     {
-                        var errorResponse = ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, ErrorMessages.UNAUTHORIZED, ctx.TraceIdentifier);
+                        var errorResponse = ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "Invalid or missing authentication token", ctx.TraceIdentifier);
                         return Results.Json(errorResponse, statusCode: 401);
                     }
 

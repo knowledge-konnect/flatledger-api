@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Text.Json;
 using SocietyLedger.Domain.Entities;
 using SocietyLedger.Infrastructure.Persistence.Entities;
 
@@ -28,8 +27,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 RoleId = src.role_id,
                 Role = src.role?.ToDomain(),
                 PasswordHash = src.password_hash ?? string.Empty,
-                PasswordResetTokenHash = src.password_reset_token_hash,
-                PasswordResetExpiresAt = src.password_reset_expires_at,
                 IsActive = src.is_active,
                 ForcePasswordChange = src.force_password_change,
                 LastLogin = src.last_login,
@@ -53,8 +50,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 mobile = src.Mobile,
                 role_id = src.RoleId,
                 password_hash = src.PasswordHash,
-                password_reset_token_hash = src.PasswordResetTokenHash,
-                password_reset_expires_at = src.PasswordResetExpiresAt,
                 is_active = src.IsActive,
                 force_password_change = src.ForcePasswordChange,
                 last_login = src.LastLogin,
@@ -73,8 +68,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             target.mobile = src.Mobile;
             target.role_id = src.RoleId;
             target.password_hash = src.PasswordHash;
-            target.password_reset_token_hash = src.PasswordResetTokenHash;
-            target.password_reset_expires_at = src.PasswordResetExpiresAt;
             target.is_active = src.IsActive;
             target.force_password_change = src.ForcePasswordChange;
             target.last_login = src.LastLogin;
@@ -95,8 +88,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 city: src.city,
                 state: src.state,
                 country: null,
-                pincode: src.pincode,
-                onboardingDate: src.onboarding_date
+                pincode: src.pincode
             );
 
             // Use reflection to set protected properties from BaseEntity
@@ -120,7 +112,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 name = src.Name,
                 address = src.Address,
                 //is_active = src.IsActive,
-                onboarding_date = src.OnboardingDate,
                 created_at = src.CreatedAt,
                 updated_at = src.UpdatedAt
             };
@@ -166,9 +157,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 OwnerName = entity.owner_name,
                 ContactMobile = entity.contact_mobile,
                 ContactEmail = entity.contact_email,
-                TenantName = entity.tenant_name,
-                TenantMobile = entity.tenant_mobile,
-                TenantEmail = entity.tenant_email,
                 MaintenanceAmount = entity.maintenance_amount,
                 StatusId = entity.status_id,
                 StatusName = entity.status?.display_name ?? string.Empty,
@@ -189,9 +177,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 owner_name = domain.OwnerName,
                 contact_mobile = domain.ContactMobile,
                 contact_email = domain.ContactEmail,
-                tenant_name = domain.TenantName,
-                tenant_mobile = domain.TenantMobile,
-                tenant_email = domain.TenantEmail,
                 maintenance_amount = domain.MaintenanceAmount,
                 status_id = domain.StatusId,
                 created_at = domain.CreatedAt,
@@ -232,7 +217,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             {
                 Id = src.id,
                 UserId = src.user_id,
-                SocietyId = src.society_id,
                 PlanId = src.plan_id,
                 Status = src.status,
                 SubscribedAmount = src.subscribed_amount,
@@ -256,7 +240,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             {
                 id = src.Id,
                 user_id = src.UserId,
-                society_id = src.SocietyId,
                 plan_id = src.PlanId,
                 status = src.Status,
                 subscribed_amount = src.SubscribedAmount,
@@ -288,8 +271,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 Currency = src.currency,
                 IsActive = src.is_active,
                 CreatedAt = src.created_at,
-                MaxFlats = src.max_flats > 0 ? src.max_flats : (int?)null,
-                DurationMonths = src.duration_months > 0 ? src.duration_months : 1
+                DurationMonths = src.duration_months
             };
         }
 
@@ -306,8 +288,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 currency = src.Currency,
                 is_active = src.IsActive,
                 created_at = src.CreatedAt,
-                duration_months = src.DurationMonths > 0 ? src.DurationMonths : 1,
-                max_flats = src.MaxFlats ?? 0
+                duration_months = src.DurationMonths
             };
         }
 
@@ -384,7 +365,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             {
                 Id = src.id,
                 UserId = src.user_id,
-                SocietyId = src.society_id,
                 SubscriptionId = src.subscription_id,
                 EventType = src.event_type,
                 OldStatus = src.old_status,
@@ -404,7 +384,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             {
                 id = src.Id,
                 user_id = src.UserId,
-                society_id = src.SocietyId,
                 subscription_id = src.SubscriptionId,
                 event_type = src.EventType,
                 old_status = src.OldStatus,
@@ -431,9 +410,9 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 Reference = src.reference,
                 ReceiptUrl = src.receipt_url,
                 RecordedBy = src.recorded_by,
-                IdempotencyKey = src.idempotency_key,
-                ReversedByPaymentId = src.reversed_by_payment_id,
-                CreatedAt = src.created_at,
+                //IdempotencyKey = src.idempotency_key,
+                //ReversedByPaymentId = src.reversed_by_payment_id,
+                //CreatedAt = src.created_at,
                 RazorpayOrderId = src.razorpay_order_id,
                 RazorpayPaymentId = src.razorpay_payment_id,
                 RazorpaySignature = src.razorpay_signature,

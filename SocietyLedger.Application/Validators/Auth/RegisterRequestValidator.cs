@@ -31,6 +31,10 @@ namespace SocietyLedger.Application.Validators.Auth
             RuleFor(x => x.SocietyAddress)
                 .NotEmpty().WithMessage("Society address is required.")
                 .MaximumLength(500);
+
+            RuleFor(x => x.PlanId)
+                .Must(id => !id.HasValue || id.Value != Guid.Empty)
+                .WithMessage("Selected plan is invalid.");
         }
     }
 }

@@ -6,9 +6,10 @@ using Serilog;
 using SocietyLedger.Api.Extensions;
 using SocietyLedger.Api.Filters;
 using SocietyLedger.Application.DTOs.MaintenanceConfig;
-using SocietyLedger.Application.DTOs.Society;
+using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
+using SocietyLedger.Infrastructure.Services.Common;
 using SocietyLedger.Shared;
 using Swashbuckle.AspNetCore.Annotations;
 
@@ -17,102 +18,92 @@ namespace SocietyLedger.Api.Endpoints
     public static class SocietyRoutes
     {
         /// <summary>
-        /// Maps society routes: get own society, update society profile, and maintenance config.
+        /// Maps society routes: get and save the maintenance billing configuration.
+        /// Requires Admin or Treasurer role.
         /// </summary>
         public static void MapSocietyRoutes(this RouteGroupBuilder app, string groupName, ApiVersionSet versionSet)
         {
             var version_1_0 = new ApiVersion(ApiConstants.API_VERSION_1_0);
 
-            // GET /societies — returns the authenticated user's own society
+            // GET /societies — authenticated user's own society profile.
             app.MapGet("/",
                 [Authorize]
-                [SwaggerOperation(
-                    Summary = "Get own society",
-                    Description = "Returns the society the authenticated user belongs to."
-                )]
-                async (ISocietyService societyService, HttpContext ctx) =>
+                async (ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
                 {
                     var userId = ctx.GetAuthenticatedUserId();
-                    if (userId == 0)
+                    var societyId = await userContext.GetSocietyIdAsync(userId);
+                    var society = await societyRepository.GetByIdAsync(societyId);
+                    if (society is null)
+                        return Results.NotFound();
+
+                    return Results.Ok(ApiResponse<object>.Success(new
                     {
-                        var err = ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, ErrorMessages.UNAUTHORIZED, ctx.TraceIdentifier);
-                        return Results.Json(err, statusCode: 401);
-                    }
-                    var society = await societyService.GetByUserAsync(userId);
-                    return Results.Ok(ApiResponse<SocietyResponseDto>.Success(society, "Society retrieved successfully"));
+                        publicId = society.PublicId,
+                        name = society.Name,
+                        address = society.Address,
+                        city = society.City,
+                        state = society.State,
+                        country = society.Country,
+                        pincode = society.Pincode,
+                        onboardingDate = society.OnboardingDate,
+                        createdAt = society.CreatedAt,
+                        updatedAt = society.UpdatedAt
+                    }, "Society retrieved successfully"));
                 })
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
             .WithName("GetOwnSociety")
-            .Produces<ApiResponse<SocietyResponseDto>>(200)
-            .Produces<ErrorResponse>(401)
-            .Produces<ErrorResponse>(404)
-            .Produces<ErrorResponse>(500);
+            .Produces<ApiResponse<object>>(200)
+            .Produces(404);
 
-            // GET /societies/{publicId} — returns a society by public ID (must belong to caller)
-            app.MapGet("/{publicId:guid}",
-                [Authorize]
-                [SwaggerOperation(
-                    Summary = "Get society by ID",
-                    Description = "Returns a society by its public ID. The caller must belong to that society."
-                )]
-                async (Guid publicId, ISocietyService societyService, HttpContext ctx) =>
+            // GET /societies/{societyPublicId} — profile endpoint used by Settings.
+            app.MapGet("/{societyPublicId:guid}", [Authorize]
+                async (Guid societyPublicId, ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
                 {
                     var userId = ctx.GetAuthenticatedUserId();
-                    if (userId == 0)
+                    var societyId = await userContext.GetSocietyIdAsync(userId);
+                    var society = await societyRepository.GetByPublicIdAsync(societyPublicId);
+                    if (society is null || society.Id != societyId) return Results.NotFound();
+                    return Results.Ok(ApiResponse<object>.Success(new
                     {
-                        var err = ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, ErrorMessages.UNAUTHORIZED, ctx.TraceIdentifier);
-                        return Results.Json(err, statusCode: 401);
-                    }
-                    var society = await societyService.GetByPublicIdAsync(publicId, userId);
-                    return Results.Ok(ApiResponse<SocietyResponseDto>.Success(society, "Society retrieved successfully"));
+                        publicId = society.PublicId, name = society.Name, address = society.Address,
+                        city = society.City, state = society.State, country = society.Country,
+                        pincode = society.Pincode, onboardingDate = society.OnboardingDate,
+                        createdAt = society.CreatedAt, updatedAt = society.UpdatedAt
+                    }, "Society retrieved successfully"));
                 })
-            .WithTags(groupName)
-            .WithApiVersionSet(versionSet)
-            .HasApiVersion(version_1_0)
-            .WithName("GetSocietyById")
-            .Produces<ApiResponse<SocietyResponseDto>>(200)
-            .Produces<ErrorResponse>(401)
-            .Produces<ErrorResponse>(403)
-            .Produces<ErrorResponse>(404)
-            .Produces<ErrorResponse>(500);
+                .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
+                .WithName("GetSocietyById").Produces<ApiResponse<object>>(200).Produces(404);
 
-            // PUT /societies/{publicId} — update society profile (admin only)
-            app.MapPut("/{publicId:guid}",
-                [Authorize]
-                [SwaggerOperation(
-                    Summary = "Update society",
-                    Description = "Updates the society's name and address details. Society Admin role required."
-                )]
-                async (
-                    Guid publicId,
-                    [FromBody] UpdateSocietyRequest request,
-                    ISocietyService societyService,
-                    HttpContext ctx) =>
+            // PUT /societies/{societyPublicId} — profile update used by Settings.
+            app.MapPut("/{societyPublicId:guid}", [Authorize]
+                async (Guid societyPublicId, [FromBody] UpdateSocietyProfileRequest request,
+                    ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
                 {
+                    if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
+                        return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
                     var userId = ctx.GetAuthenticatedUserId();
-                    if (userId == 0)
+                    var societyId = await userContext.GetSocietyIdAsync(userId);
+                    var current = await societyRepository.GetByPublicIdAsync(societyPublicId);
+                    if (current is null || current.Id != societyId) return Results.NotFound();
+                    try
                     {
-                        var err = ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, ErrorMessages.UNAUTHORIZED, ctx.TraceIdentifier);
-                        return Results.Json(err, statusCode: 401);
+                        var updated = await societyRepository.UpdateProfileAsync(societyPublicId, request.Name,
+                            request.Address, request.City, request.State, request.Country, request.Pincode);
+                        if (updated is null) return Results.NotFound();
+                        return Results.Ok(ApiResponse<object>.Success(new
+                        {
+                            publicId = updated.PublicId, name = updated.Name, address = updated.Address,
+                            city = updated.City, state = updated.State, country = updated.Country,
+                            pincode = updated.Pincode, onboardingDate = updated.OnboardingDate,
+                            createdAt = updated.CreatedAt, updatedAt = updated.UpdatedAt
+                        }, "Society updated successfully"));
                     }
-                    var society = await societyService.UpdateAsync(publicId, request, userId);
-                    Log.Information("Society {PublicId} updated by user {UserId}", publicId, userId);
-                    return Results.Ok(ApiResponse<SocietyResponseDto>.Success(society, "Society updated successfully"));
+                    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
                 })
-            .AddEndpointFilter<SubscriptionActiveFilter>()
-            .AddEndpointFilter<ViewerForbiddenFilter>()
-            .WithTags(groupName)
-            .WithApiVersionSet(versionSet)
-            .HasApiVersion(version_1_0)
-            .WithName("UpdateSociety")
-            .Produces<ApiResponse<SocietyResponseDto>>(200)
-            .Produces<ErrorResponse>(400)
-            .Produces<ErrorResponse>(401)
-            .Produces<ErrorResponse>(403)
-            .Produces<ErrorResponse>(404)
-            .Produces<ErrorResponse>(500);
+                .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
+                .WithName("UpdateSociety").Produces<ApiResponse<object>>(200).Produces(400).Produces(403).Produces(404);
 
             // GET /societies/{societyPublicId}/maintenance-config
             app.MapGet("/{societyPublicId:guid}/maintenance-config",
@@ -170,15 +161,13 @@ namespace SocietyLedger.Api.Endpoints
                     }
 
                     if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
-                        return Results.Json(ErrorResponse.Create(ErrorCodes.FORBIDDEN, "You do not have permission to perform this action.", ctx.TraceIdentifier), statusCode: 403);
+                        return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
 
                     var config = await configService.SaveAsync(societyPublicId, request, userId);
                     Log.Information("Maintenance config saved for society {SocietyPublicId} by user {UserId}", societyPublicId, userId);
                     return Results.Ok(ApiResponse<MaintenanceConfigResponse>.Success(config, "Maintenance configuration saved successfully"));
                 })
             .AddEndpointFilter<FluentValidationFilter<SaveMaintenanceConfigRequest>>()
-            .AddEndpointFilter<SubscriptionActiveFilter>()
-            .AddEndpointFilter<ViewerForbiddenFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
@@ -191,4 +180,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
         }
     }
+
+    public sealed record UpdateSocietyProfileRequest(string Name, string? Address = null, string? City = null,
+        string? State = null, string? Country = null, string? Pincode = null);
 }

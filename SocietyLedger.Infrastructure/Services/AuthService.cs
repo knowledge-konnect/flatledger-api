@@ -1,5 +1,4 @@
-﻿using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Hosting;
+﻿using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using SocietyLedger.Application.DTOs;
 using SocietyLedger.Application.DTOs.Auth;
@@ -9,7 +8,8 @@ using SocietyLedger.Domain.Constants;
 using SocietyLedger.Domain.Entities;
 using SocietyLedger.Domain.Exceptions;
 using SocietyLedger.Infrastructure.Persistence.Contexts;
-using SocietyLedger.Infrastructure.Security;
+using SocietyLedger.Infrastructure.Persistence.Entities;
+using SocietyLedger.Infrastructure.Persistence.Repositories;
 using SocietyLedger.Shared;
 
 namespace SocietyLedger.Infrastructure.Services
@@ -24,13 +24,6 @@ namespace SocietyLedger.Infrastructure.Services
         private readonly PasswordHasher _hasher;
         private readonly ILogger<AuthService> _logger;
         private readonly AppDbContext _db;
-        private readonly IRefreshTokenRepository _refreshTokenRepo;
-        private readonly IConfiguration _configuration;
-        private readonly IHostEnvironment _environment;
-        private readonly IEmailGatewayService _emailGatewayService;
-
-        private const string PasswordResetGenericMessage =
-            "If an account exists for this email, password reset instructions have been sent.";
 
         public AuthService(
             IUserRepository userRepo,
@@ -40,11 +33,7 @@ namespace SocietyLedger.Infrastructure.Services
             ISubscriptionService subscriptionService,
             PasswordHasher hasher,
             ILogger<AuthService> logger,
-            AppDbContext db,
-            IRefreshTokenRepository refreshTokenRepo,
-            IConfiguration configuration,
-            IHostEnvironment environment,
-            IEmailGatewayService emailGatewayService)
+            AppDbContext db)
         {
             _userRepo = userRepo;
             _roleRepo = roleRepo;
@@ -54,10 +43,6 @@ namespace SocietyLedger.Infrastructure.Services
             _hasher = hasher;
             _logger = logger;
             _db = db;
-            _refreshTokenRepo = refreshTokenRepo;
-            _configuration = configuration;
-            _environment = environment;
-            _emailGatewayService = emailGatewayService;
         }
 
         /// <summary>
@@ -74,9 +59,6 @@ namespace SocietyLedger.Infrastructure.Services
             if (user == null)
                 throw new AuthenticationException("Invalid credentials.");
 
-            if (string.IsNullOrWhiteSpace(user.PasswordHash))
-                throw new AuthenticationException("Invalid credentials.");
-
             if (!_hasher.Verify(user.PasswordHash, request.Password))
                 throw new AuthenticationException("Invalid credentials.");
 
@@ -84,6 +66,13 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new AuthenticationException("User account is inactive.");
 
             var userRole = user.Role ?? throw new AuthenticationException("User role not configured.");
+
+            // Repair accounts created before trial provisioning was made mandatory.
+            // CreateTrialSubscriptionAsync is idempotent and does not restart an
+            // existing expired or cancelled subscription.
+            if (userRole.Code == RoleCodes.SocietyAdmin)
+                await _subscriptionService.CreateTrialSubscriptionAsync(user.Id);
+
             var tokenClaims = new TokenClaims(
                 UserId: user.Id,
                 UserPublicId: user.PublicId,
@@ -96,26 +85,28 @@ namespace SocietyLedger.Infrastructure.Services
             var accessToken = _tokenService.GenerateAccessToken(tokenClaims, out var accessExpires);
             var refreshPair = _tokenService.GenerateRefreshToken();
 
-            var refreshEntity = new RefreshTokenEntity
+            var refreshEntity = new refresh_token
             {
-                UserId = user.Id,
-                TokenHash = _tokenService.HashToken(refreshPair.Token),
-                JwtId = Guid.NewGuid().ToString(),
-                ExpiresAt = refreshPair.ExpiresAt,
-                CreatedAt = DateTime.UtcNow,
-                CreatedByIp = ipAddress,
-                IsRevoked = false
+                user_id = user.Id,
+                token_hash = _tokenService.HashToken(refreshPair.Token),
+                jwt_id = Guid.NewGuid().ToString(),
+                expires_at = refreshPair.ExpiresAt,
+                created_at = DateTime.UtcNow,
+                created_by_ip = ipAddress,
+                is_revoked = false
             };
 
             var now = DateTime.UtcNow;
 
             // Direct UPDATE avoids a SELECT inside a transaction that can time out on pgBouncer.
-            await _userRepo.UpdateLastLoginAsync(user.Id, now);
+            await _db.users
+                .Where(u => u.id == user.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.last_login, now));
 
-            await _refreshTokenRepo.AddAsync(refreshEntity);
-            await _refreshTokenRepo.SaveChangesAsync();
+            _db.refresh_tokens.Add(refreshEntity);
+            await _db.SaveChangesAsync();
 
-            _logger.LogInformation("User {UserPublicId} logged in from {IP}", user.PublicId, ipAddress);
+            _logger.LogInformation("User {UserId} logged in successfully from IP {IP}", user.Id, ipAddress);
 
             return new LoginResponse
             {
@@ -137,9 +128,7 @@ namespace SocietyLedger.Infrastructure.Services
 
         /// <summary>
         /// Creates a new Society + SocietyAdmin user inside a single transaction, then issues tokens.
-        /// Trial subscription creation is included in the transaction — if it fails the entire
-        /// registration is rolled back so users are never left in a state where they can log in
-        /// but have no subscription.
+        /// Trial subscription creation is best-effort — a failure here does not roll back registration.
         /// </summary>
         public async Task<RegisterResponse> RegisterAsync(RegisterRequest request, string ipAddress)
         {
@@ -187,38 +176,30 @@ namespace SocietyLedger.Infrastructure.Services
             var accessToken = _tokenService.GenerateAccessToken(tokenClaimsReg, out var accessExpires);
             var refreshPair = _tokenService.GenerateRefreshToken();
 
-            var refreshEntity = new RefreshTokenEntity
+            var refreshEntity = new refresh_token
             {
-                UserId = user.Id,
-                TokenHash = _tokenService.HashToken(refreshPair.Token),
-                JwtId = Guid.NewGuid().ToString(),
-                ExpiresAt = refreshPair.ExpiresAt,
-                CreatedAt = DateTime.UtcNow,
-                CreatedByIp = ipAddress,
-                IsRevoked = false
+                user_id = user.Id,
+                token_hash = _tokenService.HashToken(refreshPair.Token),
+                jwt_id = Guid.NewGuid().ToString(),
+                expires_at = refreshPair.ExpiresAt,
+                created_at = DateTime.UtcNow,
+                created_by_ip = ipAddress,
+                is_revoked = false
             };
 
-            await _refreshTokenRepo.AddAsync(refreshEntity);
+            _db.refresh_tokens.Add(refreshEntity);
             await _db.SaveChangesAsync();
 
-            // Trial creation is inside the transaction — if it fails the whole registration
-            // rolls back, preventing orphaned users with no subscription.
-            try
-            {
-                await _subscriptionService.CreateTrialSubscriptionAsync(user.Id);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Trial subscription creation failed for user {UserId} — rolling back registration", user.Id);
-                await tx.RollbackAsync();
-                throw new AppException("Registration failed: could not create trial subscription. Please try again.");
-            }
+            // A newly registered society needs a valid trial to use setup routes.
+            // Keep this inside the registration transaction so we never return a
+            // successful signup that is immediately blocked by subscription checks.
+            await _subscriptionService.CreateTrialSubscriptionAsync(user.Id, request.PlanId);
 
             await tx.CommitAsync();
 
             _logger.LogInformation(
-                "New user {UserPublicId} registered new society {SocietyId} from {IP}",
-                user.PublicId, society.Id, ipAddress);
+                "New user {UserId} registered new society {SocietyId} from {IP}",
+                user.Id, society.Id, ipAddress);
 
             return new RegisterResponse
             {
@@ -247,23 +228,28 @@ namespace SocietyLedger.Infrastructure.Services
         {
             var hashed = _tokenService.HashToken(token);
 
-            var rt = await _refreshTokenRepo.GetByHashAsync(hashed);
+            var rt = await _db.refresh_tokens
+                .Include(r => r.user)
+                .ThenInclude(u => u.role)
+                .Include(r => r.user)
+                .ThenInclude(u => u.society)
+                .FirstOrDefaultAsync(r => r.token_hash == hashed);
 
-            if (rt == null || rt.IsRevoked || rt.ExpiresAt <= DateTime.UtcNow)
+            if (rt == null || rt.is_revoked || rt.expires_at <= DateTime.UtcNow)
                 throw new AuthenticationException("Invalid or expired refresh token");
 
             var newPair = _tokenService.GenerateRefreshToken();
 
-            var newRt = new RefreshTokenEntity
+            var newRt = new refresh_token
             {
-                UserId = rt.UserId,
-                TokenHash = _tokenService.HashToken(newPair.Token),
-                JwtId = Guid.NewGuid().ToString(),
-                ExpiresAt = newPair.ExpiresAt,
-                CreatedAt = DateTime.UtcNow,
-                CreatedByIp = ipAddress,
-                IsRevoked = false,
-                ReplacedByTokenHash = rt.TokenHash
+                user_id = rt.user_id,
+                token_hash = _tokenService.HashToken(newPair.Token),
+                jwt_id = Guid.NewGuid().ToString(),
+                expires_at = newPair.ExpiresAt,
+                created_at = DateTime.UtcNow,
+                created_by_ip = ipAddress,
+                is_revoked = false,
+                replaced_by_token_hash = rt.token_hash
             };
 
             // Atomically revoke the old token and persist the new one.
@@ -271,9 +257,11 @@ namespace SocietyLedger.Infrastructure.Services
 
             try
             {
-                await _refreshTokenRepo.RevokeAsync(hashed, DateTime.UtcNow);
-                await _refreshTokenRepo.AddAsync(newRt);
-                await _refreshTokenRepo.SaveChangesAsync();
+                rt.is_revoked = true;
+                rt.revoked_at = DateTime.UtcNow;
+
+                _db.refresh_tokens.Add(newRt);
+                await _db.SaveChangesAsync();
 
                 await transaction.CommitAsync();
             }
@@ -283,19 +271,19 @@ namespace SocietyLedger.Infrastructure.Services
                 throw;
             }
 
-            var refreshRole = rt.User;
+            var refreshRole = rt.user?.role;
             var tokenClaimsRefresh = new TokenClaims(
-                UserId: rt.UserId,
-                UserPublicId: rt.User?.PublicId ?? Guid.Empty,
-                Email: rt.User?.Email ?? string.Empty,
-                Name: rt.User?.Name ?? string.Empty,
-                SocietyPublicId: rt.User?.SocietyPublicId ?? Guid.Empty,
-                RoleId: rt.User?.RoleId ?? 0,
-                RoleCode: rt.User?.RoleCode ?? string.Empty,
-                RoleDisplayName: rt.User?.RoleDisplayName ?? string.Empty);
+                UserId: rt.user_id,
+                UserPublicId: rt.user?.public_id ?? Guid.Empty,
+                Email: rt.user?.email ?? string.Empty,
+                Name: rt.user?.name ?? string.Empty,
+                SocietyPublicId: rt.user?.society?.public_id ?? Guid.Empty,
+                RoleId: (short)(refreshRole?.id ?? 0),
+                RoleCode: refreshRole?.code ?? string.Empty,
+                RoleDisplayName: refreshRole?.display_name ?? string.Empty);
             var accessToken = _tokenService.GenerateAccessToken(tokenClaimsRefresh, out var accessExpires);
 
-            _logger.LogInformation("Refresh token rotated for user {UserId} from {Ip}", rt.UserId, ipAddress);
+            _logger.LogInformation("Refresh token rotated for user {UserId} from {Ip}", rt.user_id, ipAddress);
 
             return new LoginResponse
             {
@@ -303,16 +291,16 @@ namespace SocietyLedger.Infrastructure.Services
                 AccessTokenExpiresAt = accessExpires,
                 RefreshToken = newPair.Token,
                 RefreshTokenExpiresAt = newPair.ExpiresAt,
-                Roles = rt.User != null
-                    ? new[] { new RoleDto { Id = rt.User.RoleId, Code = rt.User.RoleCode ?? string.Empty, DisplayName = rt.User.RoleDisplayName ?? string.Empty } }
+                Roles = refreshRole != null
+                    ? new[] { new RoleDto { Id = refreshRole.id, Code = refreshRole.code, DisplayName = refreshRole.display_name } }
                     : Enumerable.Empty<RoleDto>(),
-                UserPublicId = rt.User?.PublicId ?? Guid.Empty,
-                UserName = rt.User?.Name ?? string.Empty,
-                Role = rt.User?.RoleCode,
-                RoleDisplayName = rt.User?.RoleDisplayName,
-                SocietyPublicId = rt.User?.SocietyPublicId ?? Guid.Empty,
-                SocietyName = rt.User?.SocietyName ?? string.Empty,
-                ForcePasswordChange = rt.User?.ForcePasswordChange ?? false
+                UserPublicId = rt.user?.public_id ?? Guid.Empty,
+                UserName = rt.user?.name ?? string.Empty,
+                Role = refreshRole?.code,
+                RoleDisplayName = refreshRole?.display_name,
+                SocietyPublicId = rt.user?.society?.public_id ?? Guid.Empty,
+                SocietyName = rt.user?.society?.name ?? string.Empty,
+                ForcePasswordChange = rt.user?.force_password_change ?? false
             };
         }
 
@@ -322,8 +310,16 @@ namespace SocietyLedger.Infrastructure.Services
         public async Task RevokeRefreshTokenAsync(string token, string ipAddress)
         {
             var hashed = _tokenService.HashToken(token);
-            await _refreshTokenRepo.RevokeAsync(hashed, DateTime.UtcNow);
-            _logger.LogInformation("Refresh token revoked from {Ip}", ipAddress);
+            var rt = await _db.refresh_tokens.FirstOrDefaultAsync(r => r.token_hash == hashed);
+            if (rt == null)
+                return;
+
+            rt.is_revoked = true;
+            rt.revoked_at = DateTime.UtcNow;
+
+            await _db.SaveChangesAsync();
+
+            _logger.LogInformation("Refresh token revoked for user {UserId} from {Ip}", rt.user_id, ipAddress);
         }
 
         /// <summary>
@@ -340,14 +336,6 @@ namespace SocietyLedger.Infrastructure.Services
 
             if (!user.IsActive)
                 throw new ConflictException("User account is inactive.");
-
-            if (string.IsNullOrWhiteSpace(user.PasswordHash))
-                throw new ValidationException(
-                    ErrorMessages.VALIDATION_FAILED,
-                    new Dictionary<string, string[]>
-                    {
-                        ["currentPassword"] = ["Current password is incorrect."]
-                    });
 
             if (!_hasher.Verify(user.PasswordHash, request.CurrentPassword))
                 throw new ValidationException(
@@ -371,126 +359,6 @@ namespace SocietyLedger.Infrastructure.Services
             {
                 Message = "Password changed successfully.",
                 ForcePasswordChange = false
-            };
-        }
-
-        /// <summary>
-        /// Sends a password-reset email when an active account exists. Always returns the same
-        /// message so callers cannot enumerate registered emails.
-        /// </summary>
-        public async Task<ForgotPasswordResponse> RequestPasswordResetAsync(ForgotPasswordRequest request)
-        {
-            if (request == null)
-                throw new ArgumentNullException(nameof(request));
-
-            var email = request.Email.Trim().ToLowerInvariant();
-
-            // Look up by email only. Always return the same generic message to prevent enumeration.
-            var user = await _userRepo.GetByEmailAsync(email);
-
-            if (user != null && user.IsActive)
-            {
-                var rawToken = PasswordResetTokenHelper.GenerateRawToken();
-                var tokenHash = PasswordResetTokenHelper.HashToken(rawToken);
-                var expiresAt = DateTime.UtcNow.AddMinutes(PasswordResetTokenHelper.TokenValidityMinutes);
-
-                await _userRepo.SetPasswordResetTokenAsync(user.Id, tokenHash, expiresAt);
-
-                var frontendBase = (_configuration["Email:FrontendUrl"]
-                    ?? string.Empty).TrimEnd('/');
-                var resetLink = $"{frontendBase}/reset-password?token={Uri.EscapeDataString(rawToken)}";
-                var isDev = _environment.IsDevelopment();
-
-                try
-                {
-                    await _emailGatewayService.SendPasswordResetEmailAsync(
-                        user.Email ?? email,
-                        user.Name,
-                        resetLink,
-                        isDev,
-                        CancellationToken.None);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to send password reset email for user {UserId}", user.Id);
-                    // Swallow — token is already persisted; user can retry.
-                }
-            }
-
-            return new ForgotPasswordResponse { Message = PasswordResetGenericMessage };
-        }
-
-        /// <summary>
-        /// Validates the reset token, sets the new password, and returns an access token for auto-login.
-        /// </summary>
-        public async Task<PasswordResetResponse> ResetPasswordWithTokenAsync(
-            ResetPasswordRequest request, string ipAddress)
-        {
-            if (request == null)
-                throw new ArgumentNullException(nameof(request));
-
-            if (request.NewPassword != request.ConfirmPassword)
-                throw new ValidationException(
-                    ErrorMessages.VALIDATION_FAILED,
-                    new Dictionary<string, string[]>
-                    {
-                        ["confirmPassword"] = ["New password and confirm password do not match."]
-                    });
-
-            var tokenHash = PasswordResetTokenHelper.HashToken(request.Token.Trim());
-            var user = await _userRepo.GetByPasswordResetTokenHashAsync(tokenHash);
-
-            if (user == null || !user.IsActive)
-                throw new ValidationException(
-                    ErrorMessages.VALIDATION_FAILED,
-                    new Dictionary<string, string[]>
-                    {
-                        ["token"] = ["This reset link is invalid or has already been used."]
-                    });
-
-            if (user.PasswordResetExpiresAt == null
-                || user.PasswordResetExpiresAt.Value <= DateTime.UtcNow)
-                throw new ValidationException(
-                    ErrorMessages.VALIDATION_FAILED,
-                    new Dictionary<string, string[]>
-                    {
-                        ["token"] = ["This reset link has expired. Please request a new one."]
-                    });
-
-            var newPasswordHash = _hasher.Hash(request.NewPassword);
-            await _userRepo.SetPasswordAndClearResetTokenAsync(user.Id, newPasswordHash);
-
-            _logger.LogInformation(
-                "Password reset via token for user {UserId} from {IP}", user.Id, ipAddress);
-
-            var role = user.Role;
-            if (role != null)
-            {
-                var tokenClaims = new TokenClaims(
-                    UserId: user.Id,
-                    UserPublicId: user.PublicId,
-                    Email: user.Email ?? string.Empty,
-                    Name: user.Name,
-                    SocietyPublicId: user.SocietyPublicId,
-                    RoleId: role.Id,
-                    RoleCode: role.Code,
-                    RoleDisplayName: role.DisplayName);
-
-                var accessToken = _tokenService.GenerateAccessToken(tokenClaims, out var accessExpires);
-
-                return new PasswordResetResponse
-                {
-                    Ok = true,
-                    Message = "Password reset successfully.",
-                    AccessToken = accessToken,
-                    AccessTokenExpiresAt = accessExpires
-                };
-            }
-
-            return new PasswordResetResponse
-            {
-                Ok = true,
-                Message = "Password reset successfully."
             };
         }
     }

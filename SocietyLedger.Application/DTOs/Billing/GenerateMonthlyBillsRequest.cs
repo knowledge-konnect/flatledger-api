@@ -11,13 +11,13 @@ namespace SocietyLedger.Application.DTOs.Billing
         /// <summary>
         /// Target billing month in <c>YYYY-MM</c> format.
         /// Example: <c>"2026-03"</c>
-        /// When omitted, defaults to the current UTC month.
+        /// When omitted, defaults to the current India month.
         /// </summary>
         public string? BillingMonth { get; init; }
 
         /// <summary>
         /// Parses <see cref="BillingMonth"/> and returns the first day of that month as a
-        /// <see cref="DateTime"/>.  Falls back to the first day of the current UTC month.
+        /// <see cref="DateTime"/>. Falls back to the first day of the current India month.
         /// </summary>
         public DateTime GetBillingMonthDate()
         {
@@ -30,7 +30,8 @@ namespace SocietyLedger.Application.DTOs.Billing
                 return new DateTime(parsed.Year, parsed.Month, 1, 0, 0, 0, DateTimeKind.Utc);
             }
 
-            var now = DateTime.UtcNow;
+            var period = BillingPeriodPolicy.GetCurrentPeriod();
+            var now = DateTime.ParseExact(period, "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
             return new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
         }
     }

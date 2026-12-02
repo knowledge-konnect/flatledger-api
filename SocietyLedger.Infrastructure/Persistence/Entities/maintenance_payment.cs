@@ -17,6 +17,8 @@ public partial class maintenance_payment
 
     public Guid public_id { get; set; }
 
+    public Guid receipt_id { get; set; }
+
     public long society_id { get; set; }
 
     public long flat_id { get; set; }
@@ -45,6 +47,12 @@ public partial class maintenance_payment
     public bool is_deleted { get; set; }
 
     public DateTime? deleted_at { get; set; }
+
+    public DateTime? reversed_at { get; set; }
+
+    public long? reversed_by { get; set; }
+
+    public string? reversal_reason { get; set; }
 
     public string? idempotency_key { get; set; }
 
@@ -75,6 +83,9 @@ public partial class maintenance_payment
     [ForeignKey("recorded_by")]
     [InverseProperty("maintenance_payments")]
     public virtual user? recorded_byNavigation { get; set; }
+
+    [ForeignKey("reversed_by")]
+    public virtual user? reversed_byNavigation { get; set; }
 
     [ForeignKey("society_id")]
     [InverseProperty("maintenance_payments")]

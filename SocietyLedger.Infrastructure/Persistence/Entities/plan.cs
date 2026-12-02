@@ -21,6 +21,9 @@ public partial class plan
 
     /// <summary>Per-month display amount (e.g. ₹249/month) shown on pricing cards. Not used for billing.</summary>
     [Precision(10, 2)]
+    public decimal price { get; set; }
+
+    [Precision(10, 2)]
     public decimal monthly_amount { get; set; }
 
     [StringLength(3)]

@@ -1,17 +1,14 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using SocietyLedger.Application.Interfaces.Services;
 
 namespace SocietyLedger.Api.BackgroundServices
 {
     /// <summary>
-    /// Background service that triggers monthly bill generation on the 1st of each month.
-    /// Uses the DB (via <see cref="IBillingService"/> idempotency) as the authoritative source for
-    /// whether bills have already been generated for the current period. The in-process
-    /// <c>_lastRunDate</c> guard was removed in favour of a DB check so that a process restart
-    /// on the 1st does not skip billing — <c>GenerateMonthlyBillsAsync</c> skips flats that
-    /// already have a bill for the period, making re-runs safe.
+    /// Checks daily and reconciles the current India billing period. Re-running is safe.
     /// </summary>
     public class MonthlyBillGenerationService : BackgroundService
     {
@@ -21,10 +18,7 @@ namespace SocietyLedger.Api.BackgroundServices
         private readonly int _maxRetryAttempts;
         private readonly TimeSpan _retryDelay;
 
-        public MonthlyBillGenerationService(
-            IServiceProvider serviceProvider,
-            ILogger<MonthlyBillGenerationService> logger,
-            IConfiguration configuration)
+        public MonthlyBillGenerationService(IServiceProvider serviceProvider, ILogger<MonthlyBillGenerationService> logger, IConfiguration configuration)
         {
             _serviceProvider = serviceProvider;
             _logger = logger;
@@ -37,67 +31,59 @@ namespace SocietyLedger.Api.BackgroundServices
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                var now = DateTime.UtcNow;
-
-                if (now.Day == 1)
-                {
-                    // Idempotency is fully handled inside GenerateMonthlyBillsAsync, which skips
-                    // any flat that already has a bill for the period. Safe to call on every
-                    // restart that lands on the 1st without double-billing.
-                    var currentPeriod = now.ToString("yyyy-MM");
-                    _logger.LogInformation("Monthly bill generation triggered. Period={Period}", currentPeriod);
-                    await RunWithRetryAsync(now, stoppingToken);
-                }
-
-                // Sleep until next UTC midnight
-                var tomorrow = now.Date.AddDays(1);
-                var delay = tomorrow - now;
-                try { await Task.Delay(delay, stoppingToken); }
-                catch (OperationCanceledException) { break; }
-            }
-        }
-
-        private async Task RunWithRetryAsync(DateTime now, CancellationToken stoppingToken)
-        {
-            int attempt = 0;
-            Exception? lastException = null;
-
-            while (attempt < _maxRetryAttempts && !stoppingToken.IsCancellationRequested)
-            {
-                attempt++;
+                var now = DateTimeOffset.UtcNow;
                 try
                 {
-                    using var scope = _serviceProvider.CreateScope();
-                    var billingService = scope.ServiceProvider.GetRequiredService<IBillingService>();
-                    var billingMonth = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-                    await billingService.GenerateMonthlyBillsAsync(billingMonth);
-
-                    _logger.LogInformation(
-                        "Monthly bill generation succeeded. Period={Period} Attempt={Attempt}",
-                        billingMonth.ToString("yyyy-MM"), attempt);
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    lastException = ex;
-                    _logger.LogError(ex,
-                        "Monthly bill generation attempt failed. Period={Period} Attempt={Attempt}/{Max}",
-                        now.ToString("yyyy-MM"), attempt, _maxRetryAttempts);
-
-                    if (attempt < _maxRetryAttempts)
+                    int attempt = 0;
+                    bool success = false;
+                    Exception? lastException = null;
+                    while (attempt < _maxRetryAttempts && !success && !stoppingToken.IsCancellationRequested)
                     {
-                        try { await Task.Delay(_retryDelay, stoppingToken); }
-                        catch (OperationCanceledException) { return; }
+                        attempt++;
+                        try
+                        {
+                            using (var scope = _serviceProvider.CreateScope())
+                            {
+                                // Use IBillingService to generate bills for all societies for the current month
+                                var billingService = scope.ServiceProvider.GetRequiredService<SocietyLedger.Application.Interfaces.Services.IBillingService>();
+                                var period = SocietyLedger.Infrastructure.Services.BillingService.GetCurrentIndiaPeriod();
+                                var billingMonth = DateTime.ParseExact(period, "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+                                var result = await billingService.GenerateMonthlyBillsAsync(billingMonth);
+                                if (!result.Success)
+                                    throw new InvalidOperationException(result.ErrorMessage ?? "Monthly billing had partial failures.");
+                            }
+                            _logger.LogInformation("Monthly billing reconciliation succeeded on attempt {Attempt} at {UtcNow}", attempt, DateTimeOffset.UtcNow);
+                            success = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            lastException = ex;
+                            _logger.LogError(ex, "Attempt {Attempt} failed to generate monthly bills.", attempt);
+                            if (attempt < _maxRetryAttempts)
+                            {
+                                _logger.LogInformation("Retrying in {RetryDelay} minutes...", _retryDelay.TotalMinutes);
+                                try
+                                {
+                                    await Task.Delay(_retryDelay, stoppingToken);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    // Service is stopping
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!success && lastException != null)
+                    {
+                        _logger.LogCritical(lastException, "Monthly bill generation failed after {MaxRetryAttempts} attempts.", _maxRetryAttempts);
                     }
                 }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception ex) { _logger.LogError(ex, "Unexpected error during daily billing reconciliation."); }
+                await Task.Delay(TimeSpan.FromHours(24), stoppingToken);
             }
-
-            _logger.LogCritical(lastException,
-                "ALERT: Monthly bill generation failed after all retries. " +
-                "Manual intervention required. Period={Period} Attempts={Attempts} " +
-                "Action=Check database connectivity and re-trigger via POST /billing/trigger-monthly-job-now",
-                now.ToString("yyyy-MM"), _maxRetryAttempts);
         }
-
     }
+
 }

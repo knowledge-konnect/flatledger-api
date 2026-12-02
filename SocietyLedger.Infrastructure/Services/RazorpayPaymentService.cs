@@ -1,21 +1,16 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Polly;
-using Polly.CircuitBreaker;
 using Polly.Retry;
 using Razorpay.Api;
-using SocietyLedger.Application.DTOs.Invoice;
 using SocietyLedger.Application.DTOs.Razorpay;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
 using SocietyLedger.Domain.Entities;
 using SocietyLedger.Domain.Exceptions;
-using SocietyLedger.Infrastructure.Persistence.Entities;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 
 namespace SocietyLedger.Infrastructure.Services
 {
@@ -23,9 +18,7 @@ namespace SocietyLedger.Infrastructure.Services
     {
         private readonly IPaymentRepository _paymentRepo;
         private readonly ISubscriptionService _subscriptionService;
-        private readonly IInvoiceService _invoiceService;
         private readonly IPlanService _planService;
-        private readonly IInvoiceRepository _invoiceRepo;
         private readonly IUserRepository _userRepo;
         private readonly ILogger<RazorpayPaymentService> _logger;
         private readonly string _keyId;
@@ -39,18 +32,14 @@ namespace SocietyLedger.Infrastructure.Services
         public RazorpayPaymentService(
             IPaymentRepository paymentRepo,
             ISubscriptionService subscriptionService,
-            IInvoiceService invoiceService,
             IPlanService planService,
-            IInvoiceRepository invoiceRepo,
             IUserRepository userRepo,
             ILogger<RazorpayPaymentService> logger,
             IConfiguration config)
         {
             _paymentRepo = paymentRepo;
             _subscriptionService = subscriptionService;
-            _invoiceService = invoiceService;
             _planService = planService;
-            _invoiceRepo = invoiceRepo;
             _userRepo = userRepo;
             _logger = logger;
             _keyId = config["Razorpay:KeyId"] ?? throw new InvalidOperationException("Razorpay KeyId not configured");
@@ -58,34 +47,23 @@ namespace SocietyLedger.Infrastructure.Services
             _webhookSecret = config["Razorpay:WebhookSecret"] ?? throw new InvalidOperationException("Razorpay WebhookSecret not configured");
 
             // Retry up to 3× with exponential back-off (1s → 2s → 4s) per attempt, each capped at 15 s.
-            // Circuit breaker opens after 50% failure rate over 10 requests in a 30-second window,
-            // preventing cascading failures when Razorpay is down.
             _razorpayRetry = new ResiliencePipelineBuilder()
-                             .AddRetry(new RetryStrategyOptions
-                             {
-                                 MaxRetryAttempts = 3,
-                                 Delay = TimeSpan.FromSeconds(1),
-                                 BackoffType = DelayBackoffType.Exponential,
-                                 ShouldHandle = new PredicateBuilder()
-                                     .Handle<Exception>(ex => ex is not BrokenCircuitException),
-                                 OnRetry = args =>
-                                 {
-                                     logger.LogWarning("Razorpay transient failure (attempt {Attempt}/3): {Error}",
-                                         args.AttemptNumber + 1, args.Outcome.Exception?.Message);
-                                     return ValueTask.CompletedTask;
-                                 }
-                             })
-                             .AddCircuitBreaker(new CircuitBreakerStrategyOptions
-                             {
-                                 FailureRatio = 0.5,
-                                 MinimumThroughput = 5,          
-                                 SamplingDuration = TimeSpan.FromSeconds(30),
-                                 BreakDuration = TimeSpan.FromSeconds(60), 
-                                 OnOpened = args => { logger.LogError("Razorpay circuit breaker opened"); return ValueTask.CompletedTask; },
-                                 OnClosed = args => { logger.LogInformation("Razorpay circuit breaker closed"); return ValueTask.CompletedTask; }
-                             })
-                             .AddTimeout(TimeSpan.FromSeconds(15))
-                             .Build();
+                .AddRetry(new RetryStrategyOptions
+                {
+                    MaxRetryAttempts = 3,
+                    Delay = TimeSpan.FromSeconds(1),
+                    BackoffType = DelayBackoffType.Exponential,
+                    ShouldHandle = new PredicateBuilder().Handle<Exception>(),
+                    OnRetry = args =>
+                    {
+                        logger.LogWarning(
+                            "Razorpay SDK transient failure (attempt {Attempt}/{Max}): {Error}",
+                            args.AttemptNumber + 1, 3, args.Outcome.Exception?.Message);
+                        return ValueTask.CompletedTask;
+                    }
+                })
+                .AddTimeout(TimeSpan.FromSeconds(15))
+                .Build();
         }
 
         /// <summary>
@@ -95,15 +73,11 @@ namespace SocietyLedger.Infrastructure.Services
         {
             // Resolve authoritative price from the plan — never trust a client-supplied amount
             var plan = await _planService.GetPlanByIdAsync(planId);
-
-            var user = await _userRepo.GetByIdAsync(userId);
-            if (user == null)
-            {
-                throw new NotFoundException("User", userId.ToString());
-            }
+            if (plan == null || plan.IsActive != true)
+                throw new NotFoundException("Plan", planId.ToString());
 
             // Reuse a recent pending order to avoid duplicates (skip if expired)
-            var existingPending = await _paymentRepo.GetPendingSubscriptionPaymentBySocietyIdAsync(user.SocietyId);
+            var existingPending = await _paymentRepo.GetPendingSubscriptionPaymentByUserIdAsync(userId);
             if (existingPending != null && existingPending.CreatedAt >= DateTime.UtcNow - OrderExpiry)
             {
                 _logger.LogInformation("Reusing existing pending order {OrderId} for user {UserId}", existingPending.RazorpayOrderId, userId);
@@ -116,21 +90,18 @@ namespace SocietyLedger.Infrastructure.Services
                 };
             }
 
+            var user = await _userRepo.GetByIdAsync(userId);
+            if (user == null)
+                throw new NotFoundException("User", userId.ToString());
+
             var client = new RazorpayClient(_keyId, _keySecret);
-            // Use plan.Price (the actual billed amount per cycle) — not MonthlyAmount (display only)
             var serverAmount = plan.Price;
 
             var options = new Dictionary<string, object>
             {
                 { "amount", (int)(serverAmount * 100) },
                 { "currency", "INR" },
-                { "receipt", $"receipt_{userId}_{DateTime.UtcNow.Ticks}" },
-                {
-                    "notes", new Dictionary<string, string>
-                    {
-                        { "society_id", user.SocietyId.ToString() }
-                    }
-                }
+                { "receipt", $"receipt_{userId}_{DateTime.UtcNow.Ticks}" }
             };
 
             // SDK call is synchronous — offload to avoid blocking a thread-pool thread; retried up to 3× on transient failures
@@ -151,13 +122,12 @@ namespace SocietyLedger.Infrastructure.Services
                 // Encode planId into Reference so it can be resolved without guessing at verification
                 Reference = $"plan:{planId}|order:{razorpayOrderId}",
                 CreatedAt = DateTime.UtcNow,
-                // Record which user initiated this order so activation can run in the correct user context
-                RecordedBy = userId,
                 RazorpayOrderId = razorpayOrderId,
                 PaymentType = PaymentTypeCodes.Subscription
             };
 
             await _paymentRepo.AddAsync(payment);
+            await _paymentRepo.SaveChangesAsync();
 
             _logger.LogInformation("Created Razorpay order {OrderId} for user {UserId}, plan {PlanId}, amount {Amount}",
                 razorpayOrderId, userId, planId, serverAmount);
@@ -172,11 +142,7 @@ namespace SocietyLedger.Infrastructure.Services
         }
 
         /// <summary>
-        /// Verifies payment signature and activates subscription.
-        /// userId is validated against the order's RecordedBy to prevent one user from
-        /// verifying another user's payment order.
-        /// Advisory lock on orderId prevents concurrent activation when both
-        /// VerifyPaymentAsync and ProcessWebhookAsync fire at the same time.
+        /// Verifies payment signature and activates subscription. Uses constant-time comparison for security.
         /// </summary>
         public async Task<VerifyPaymentResponse> VerifyPaymentAsync(VerifyPaymentRequest request)
         {
@@ -187,13 +153,14 @@ namespace SocietyLedger.Infrastructure.Services
                 return new VerifyPaymentResponse { IsValid = false, Message = "Order not found" };
             }
 
-            // Fast-path idempotency check before acquiring the lock
+            // Idempotency: already verified
             if (payment.RazorpayPaymentId != null)
             {
                 _logger.LogInformation("VerifyPayment: order {OrderId} already verified", request.OrderId);
                 return new VerifyPaymentResponse { IsValid = true, Message = "Payment already verified" };
             }
 
+            // Fix #5: Use constant-time comparison to prevent timing attacks
             var expectedBytes = Encoding.UTF8.GetBytes(GenerateSignature(request.OrderId, request.PaymentId, _keySecret));
             var receivedBytes = Encoding.UTF8.GetBytes(request.Signature);
             var isSignatureValid = expectedBytes.Length == receivedBytes.Length
@@ -201,35 +168,24 @@ namespace SocietyLedger.Infrastructure.Services
 
             if (!isSignatureValid)
             {
+                // Fix #6: On failure, log only — never mutate DatePaid or store a forged signature
                 _logger.LogWarning(
                     "VerifyPayment: invalid signature for order {OrderId}, paymentId {PaymentId}. Possible tampering attempt.",
                     request.OrderId, request.PaymentId);
                 return new VerifyPaymentResponse { IsValid = false, Message = "Invalid signature" };
             }
 
-            // Advisory lock keyed by a stable SHA256-derived long — avoids GetHashCode() collisions
-            // across different orderId strings that could map to the same bucket.
-            var lockKey = StableAdvisoryLockKey(request.OrderId);
-            await _paymentRepo.ExecuteWithAdvisoryLockAsync(lockKey, async () =>
-            {
-                // Re-read inside the lock — webhook may have already processed this
-                var freshPayment = await _paymentRepo.GetByRazorpayOrderIdAsync(request.OrderId);
-                if (freshPayment?.RazorpayPaymentId != null)
-                {
-                    _logger.LogInformation("VerifyPayment: order {OrderId} already processed (concurrent webhook), skipping", request.OrderId);
-                    return;
-                }
+            // Mark as verified — only reached after a valid signature
+            payment.RazorpayPaymentId = request.PaymentId;
+            payment.RazorpaySignature = request.Signature;
+            payment.DatePaid = DateTime.UtcNow;
+            payment.VerifiedAt = DateTime.UtcNow;
 
-                payment.RazorpayPaymentId = request.PaymentId;
-                payment.RazorpaySignature = request.Signature;
-                payment.DatePaid = DateTime.UtcNow;
-                payment.VerifiedAt = DateTime.UtcNow;
+            await _paymentRepo.UpdateAsync(payment);
+            await _paymentRepo.SaveChangesAsync();
 
-                await _paymentRepo.UpdateAsync(payment);
-                await _paymentRepo.SaveChangesAsync();
-
-                await ActivateSubscriptionAsync(payment, request.PaymentId);
-            });
+            // Fix #2: Resolve plan from the payment record, not by position in a list
+            await ActivateSubscriptionAsync(payment, request.PaymentId);
 
             _logger.LogInformation("Payment verified and subscription activated for order {OrderId}, paymentId {PaymentId}",
                 request.OrderId, request.PaymentId);
@@ -241,8 +197,9 @@ namespace SocietyLedger.Infrastructure.Services
         /// <summary>
         /// Handles Razorpay payment events. Signature is verified server-side using X-Razorpay-Signature header.
         /// </summary>
-        public async Task<WebhookProcessResult> ProcessWebhookAsync(string rawBody, string signature, WebhookPayload payload)
+        public async Task ProcessWebhookAsync(string rawBody, string signature, WebhookPayload payload)
         {
+            // Fix #3: Verify Razorpay webhook signature before touching any data
             var expectedBytes = Encoding.UTF8.GetBytes(GenerateWebhookSignature(rawBody, _webhookSecret));
             var receivedBytes = Encoding.UTF8.GetBytes(signature);
             var isSignatureValid = expectedBytes.Length == receivedBytes.Length
@@ -251,24 +208,13 @@ namespace SocietyLedger.Infrastructure.Services
             if (!isSignatureValid)
             {
                 _logger.LogWarning("ProcessWebhook: invalid X-Razorpay-Signature. Possible spoofed webhook.");
-                return new WebhookProcessResult
-                {
-                    Status = WebhookProcessStatus.InvalidSignature,
-                    Message = "Invalid webhook signature"
-                };
+                return; // Return 200 to Razorpay so it does not retry; we've rejected the payload silently
             }
 
-            switch (payload.Event)
+            if (payload.Event != "payment.captured")
             {
-                case "payment.captured":
-                case "order.paid":
-                    break;
-                case "refund.processed":
-                    await ProcessRefundWebhookAsync(rawBody);
-                    return new WebhookProcessResult { Status = WebhookProcessStatus.Processed, Message = "Refund processed" };
-                default:
-                    _logger.LogInformation("ProcessWebhook: ignoring unhandled event '{Event}'", payload.Event);
-                    return new WebhookProcessResult { Status = WebhookProcessStatus.Ignored, Message = "Unhandled event" };
+                _logger.LogInformation("ProcessWebhook: ignoring unhandled event '{Event}'", payload.Event);
+                return;
             }
 
             var paymentId = payload.Payment?.Id;
@@ -277,28 +223,28 @@ namespace SocietyLedger.Infrastructure.Services
             if (string.IsNullOrEmpty(paymentId) || string.IsNullOrEmpty(orderId))
             {
                 _logger.LogWarning("ProcessWebhook: missing paymentId or orderId in payload");
-                return new WebhookProcessResult { Status = WebhookProcessStatus.Ignored, Message = "Missing paymentId or orderId" };
+                return;
             }
 
-            // Fast-path: already processed by paymentId
+            // Fix #4: Double idempotency guard — check both by orderId and by paymentId
             var existingByPaymentId = await _paymentRepo.GetByRazorpayPaymentIdAsync(paymentId);
             if (existingByPaymentId != null)
             {
                 _logger.LogInformation("ProcessWebhook: duplicate webhook for paymentId {PaymentId}, skipping", paymentId);
-                return new WebhookProcessResult { Status = WebhookProcessStatus.Duplicate, Message = "Duplicate webhook" };
+                return;
             }
 
             var payment = await _paymentRepo.GetByRazorpayOrderIdAsync(orderId);
             if (payment == null)
             {
                 _logger.LogWarning("ProcessWebhook: no local payment record for orderId {OrderId}", orderId);
-                return new WebhookProcessResult { Status = WebhookProcessStatus.Ignored, Message = "Order not found" };
+                return;
             }
 
             if (payment.RazorpayPaymentId != null)
             {
                 _logger.LogInformation("ProcessWebhook: orderId {OrderId} already processed, skipping", orderId);
-                return new WebhookProcessResult { Status = WebhookProcessStatus.Duplicate, Message = "Order already processed" };
+                return;
             }
 
             payment.RazorpayPaymentId = paymentId;
@@ -312,137 +258,6 @@ namespace SocietyLedger.Infrastructure.Services
 
             _logger.LogInformation("ProcessWebhook: subscription activated for orderId {OrderId}, paymentId {PaymentId}",
                 orderId, paymentId);
-
-            return new WebhookProcessResult { Status = WebhookProcessStatus.Processed, Message = "Processed successfully" };
-        }
-
-
-        /// <summary>
-        /// Initiates a refund for a Razorpay payment.
-        /// The subscription is reverted only after the refund.processed webhook is received.
-        /// </summary>
-        public async Task<RefundResponse> InitiateRefundAsync(RefundRequest request)
-        {
-            if (string.IsNullOrWhiteSpace(request.PaymentId))
-                throw new ValidationException("PaymentId is required.");
-
-            var payment = await _paymentRepo.GetByRazorpayPaymentIdAsync(request.PaymentId);
-
-            if (payment == null)
-                throw new NotFoundException("Payment", request.PaymentId);
-
-            if (payment.PaymentType != PaymentTypeCodes.Subscription)
-                throw new ValidationException("Only subscription payments can be refunded.");
-
-            // Prevent duplicate refunds
-            var existingRefund = await _paymentRepo.GetRefundByOriginalPaymentIdAsync(request.PaymentId);
-
-            if (existingRefund != null)
-                throw new ConflictException("A refund has already been initiated for this payment.");
-
-            var client = new RazorpayClient(_keyId, _keySecret);
-
-            dynamic? refund = null;
-
-            await _razorpayRetry.ExecuteAsync(async ct =>
-            {
-                refund = await Task.Run(() =>
-                {
-                    var options = new Dictionary<string, object>
-            {
-                { "amount", (int)(payment.Amount * 100) }, // Razorpay expects paise
-                { "speed", "normal" },
-                {
-                    "notes", new Dictionary<string, string>
-                    {
-                        { "society_id", payment.SocietyId.ToString() },
-                        { "payment_type", payment.PaymentType }
-                    }
-                }
-            };
-
-                    var paymentResource = client.Payment.Fetch(request.PaymentId);
-
-                    return paymentResource.Refund(options);
-                }, ct);
-            });
-
-            var refundId = (string)refund["id"];
-            var status = (string)refund["status"];
-
-            _logger.LogInformation(
-                "Refund {RefundId} initiated for payment {PaymentId}. Status: {Status}",
-                refundId,
-                request.PaymentId,
-                status);
-
-            return new RefundResponse
-            {
-                RefundId = refundId,
-                PaymentId = request.PaymentId,
-                Amount = payment.Amount,
-                Status = status
-            };
-        }
-        private async Task ProcessRefundWebhookAsync(string rawBody)
-        {
-            using var jsonDoc = JsonDocument.Parse(rawBody);
-            var root = jsonDoc.RootElement;
-
-            if (!root.TryGetProperty("payload", out var payloadElement) ||
-                !payloadElement.TryGetProperty("refund", out var refundWrapperElement) ||
-                !refundWrapperElement.TryGetProperty("entity", out var refundEntityElement))
-            {
-                _logger.LogWarning("ProcessWebhook(Refund): event received but refund payload is malformed.");
-                return;
-            }
-
-            var paymentId = refundEntityElement.TryGetProperty("payment_id", out var pid) ? pid.GetString() : null;
-            var refundId = refundEntityElement.TryGetProperty("id", out var rid) ? rid.GetString() : null;
-            var refundAmountInPaise = refundEntityElement.TryGetProperty("amount", out var amt) ? amt.GetInt64() : 0;
-
-            if (string.IsNullOrEmpty(paymentId) || string.IsNullOrEmpty(refundId) || refundAmountInPaise <= 0)
-            {
-                _logger.LogWarning("ProcessWebhook(Refund): missing or invalid data in refund payload.");
-                return;
-            }
-
-            var refundAmount = refundAmountInPaise / 100.0m;
-
-
-            var originalPayment = await _paymentRepo.GetByRazorpayPaymentIdAsync(paymentId);
-            if (originalPayment == null)
-            {
-                _logger.LogWarning("ProcessWebhook(Refund): Original payment {PaymentId} not found for refund {RefundId}", paymentId, refundId);
-                return;
-            }
-
-            // Create a new Payment record for the refund for audit purposes.
-            var refundPayment = new Domain.Entities.Payment
-            {
-                PublicId = Guid.NewGuid(),
-                SocietyId = originalPayment.SocietyId,
-                RecordedBy = originalPayment.RecordedBy,
-                Amount = refundAmount,
-                ModeCode = PaymentModeCodes.Razorpay,
-                Reference = $"razorpay_refund_id:{refundId}|original_payment_id:{paymentId}",
-                DatePaid = DateTime.UtcNow,
-                RazorpayPaymentId = paymentId,
-                RazorpayOrderId = originalPayment.RazorpayOrderId,
-                PaymentType = "refund",
-                VerifiedAt = DateTime.UtcNow
-            };
-
-            await _paymentRepo.AddAsync(refundPayment);
-            await _paymentRepo.SaveChangesAsync();
-
-            _logger.LogInformation("Recorded refund {RefundId} for payment {PaymentId} of amount {Amount}", refundId, paymentId, refundAmount);
-
-            // If it was a full refund for a subscription, revert the subscription and invoice.
-            if (originalPayment.PaymentType == PaymentTypeCodes.Subscription && refundAmount >= originalPayment.Amount)
-            {
-                await RevertSubscriptionAsync(originalPayment, refundId);
-            }
         }
 
         // Shared subscription activation logic — resolves plan from the stored Reference
@@ -453,57 +268,16 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new InvalidOperationException($"Cannot resolve plan from payment reference '{payment.Reference}'");
 
             var plan = await _planService.GetPlanByIdAsync(planId.Value);
+            if (plan == null)
+                throw new NotFoundException("Plan", planId.Value.ToString());
 
-            // Use the user who created the order as the activating user so SubscribeAsync
-            // can resolve the correct society context. RecordedBy should always be set
-            // by CreateOrderAsync; fail-fast if it's missing to avoid subscribing under
-            // the wrong identity.
-            if (!payment.RecordedBy.HasValue)
-                throw new InvalidOperationException($"Cannot activate subscription for order {payment.RazorpayOrderId}: RecordedBy is not set.");
-
-            await _subscriptionService.SubscribeAsync(payment.RecordedBy.Value, new Application.DTOs.Subscription.SubscribeRequest
+            await _subscriptionService.SubscribeAsync(payment.SocietyId, new Application.DTOs.Subscription.SubscribeRequest
             {
                 PlanId = plan.Id,
+                Amount = payment.Amount,
                 PaymentMethod = "Razorpay",
                 PaymentReference = paymentReference
             });
-        }
-
-        private async Task RevertSubscriptionAsync(Domain.Entities.Payment originalPayment, string refundId)
-        {
-            if (!originalPayment.RecordedBy.HasValue)
-            {
-                _logger.LogError("Cannot revert subscription for payment {PaymentId}: RecordedBy user is null.", originalPayment.Id);
-                return;
-            }
-
-            var userId = originalPayment.RecordedBy.Value;
-            var user = await _userRepo.GetByIdAsync(userId);
-            if (user == null)
-            {
-                _logger.LogError("Cannot revert subscription for payment {PaymentId}: User {UserId} not found.", originalPayment.Id, userId);
-                return;
-            }
-
-            // Revert the associated invoice to Pending
-            var invoices = await _invoiceRepo.GetByUserIdAsync(userId);
-            var invoice = invoices.FirstOrDefault(i => i.PaymentReference == originalPayment.RazorpayPaymentId);
-            if (invoice != null)
-            {
-                invoice.Status = InvoiceStatusCodes.Pending;
-                invoice.PaidDate = null;
-                invoice.Description += $"\nPayment refunded on {DateTime.UtcNow:yyyy-MM-dd}. Refund ID: {refundId}.";
-                await _invoiceRepo.UpdateAsync(invoice);
-                _logger.LogInformation("Invoice {InvoiceId} status reverted to Pending due to refund.", invoice.Id);
-            }
-
-            // Cancel the subscription
-            await _subscriptionService.CancelSubscriptionAsync(userId, new Application.DTOs.Subscription.CancelSubscriptionRequest
-            {
-                Reason = $"Payment {originalPayment.RazorpayPaymentId} was fully refunded (Refund ID: {refundId}).",
-                CancelImmediately = true
-            });
-            _logger.LogInformation("Subscription for society {SocietyId} cancelled due to full refund.", user.SocietyId);
         }
 
         // Reference format: "plan:{guid}|order:{razorpayOrderId}"
@@ -520,7 +294,7 @@ namespace SocietyLedger.Infrastructure.Services
             return null;
         }
 
-        // HMAC for payment signature (orderId|paymentId)
+        // Fix #5: HMAC for payment signature (orderId|paymentId)
         private static string GenerateSignature(string orderId, string paymentId, string secret)
         {
             var data = $"{orderId}|{paymentId}";
@@ -528,7 +302,7 @@ namespace SocietyLedger.Infrastructure.Services
             return BytesToHex(hmac.ComputeHash(Encoding.UTF8.GetBytes(data)));
         }
 
-        // HMAC for webhook signature (raw JSON body)
+        // Fix #3: HMAC for webhook signature (raw JSON body)
         private static string GenerateWebhookSignature(string rawBody, string secret)
         {
             using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret));
@@ -536,14 +310,6 @@ namespace SocietyLedger.Infrastructure.Services
         }
 
         private static string BytesToHex(byte[] bytes)
-        {
-            return Convert.ToHexString(bytes).ToLowerInvariant();
-        }
-
-        private static long StableAdvisoryLockKey(string input)
-        {
-            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
-            return BitConverter.ToInt64(bytes, 0);
-        }
+            => BitConverter.ToString(bytes).Replace("-", "").ToLower();
     }
 }

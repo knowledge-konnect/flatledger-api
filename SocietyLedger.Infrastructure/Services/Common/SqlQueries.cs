@@ -12,7 +12,7 @@ namespace SocietyLedger.Infrastructure.Services.Common
         /// Returns fast on duplicate submissions.
         /// </summary>
         public const string CheckMaintenancePaymentIdempotency = @"
-            SELECT id
+            SELECT id, flat_id, receipt_id
             FROM   maintenance_payments
             WHERE  society_id      = @SocietyId
               AND  idempotency_key = @IdempotencyKey
@@ -56,29 +56,70 @@ namespace SocietyLedger.Infrastructure.Services.Common
               AND  society_id = @SocietyId";
 
         /// <summary>
-        /// Returns all bills with an outstanding balance for the given flat, ordered oldest unpaid first.
-        /// This ensures a delayed payment clears earlier arrears before newer bills, which matches
-        /// society accounting expectations for missed payments.
-        /// FOR UPDATE locks each row to prevent concurrent allocations.
-        /// Excludes 'paid' and 'cancelled' bills — cancelled bills are not real obligations and
-        /// must never receive payment allocations.
+        /// Returns all bills with an outstanding balance for the given flat, ordered newest-period-first (current month first). FOR UPDATE locks each row to prevent concurrent allocations.
         /// </summary>
         public const string LockUnpaidBillsByFlat = @"
             SELECT b.id,
                    b.public_id,
                    b.amount,
-                   COALESCE(b.paid_amount, 0) AS paid_amount,
+                   COALESCE((
+                       SELECT SUM(mp.amount)
+                       FROM maintenance_payments mp
+                       WHERE mp.bill_id = b.id
+                         AND mp.is_deleted = FALSE
+                         AND mp.reversed_at IS NULL
+                         AND LOWER(CAST(mp.category AS text)) = 'maintenance'
+                   ), 0) AS paid_amount,
                    b.status_code,
                    b.period
             FROM   bills b
             WHERE  b.flat_id    = @FlatId
               AND  b.society_id = @SocietyId
               AND  b.is_deleted = FALSE
-              AND  b.status_code NOT IN ('paid', 'cancelled')
-              AND  (b.amount - COALESCE(b.paid_amount, 0)) > 0
-            ORDER  BY b.due_date ASC NULLS LAST,
-                      b.period ASC,
-                      b.id ASC
+              AND  b.status_code <> 'cancelled'
+              AND  b.period <= @PaymentPeriod
+              AND  b.amount > COALESCE((
+                       SELECT SUM(mp.amount)
+                       FROM maintenance_payments mp
+                       WHERE mp.bill_id = b.id
+                         AND mp.is_deleted = FALSE
+                         AND mp.reversed_at IS NULL
+                         AND LOWER(CAST(mp.category AS text)) = 'maintenance'
+                   ), 0)
+            ORDER  BY b.period ASC
+            FOR UPDATE";
+
+        public const string LockSelectedBillsByPublicIds = @"
+            SELECT b.id,
+                   b.public_id,
+                   b.amount,
+                   b.period,
+                   b.status_code,
+                   COALESCE((
+                       SELECT SUM(mp.amount)
+                       FROM maintenance_payments mp
+                       WHERE mp.bill_id = b.id
+                         AND mp.is_deleted = FALSE
+                         AND mp.reversed_at IS NULL
+                         AND LOWER(CAST(mp.category AS text)) = 'maintenance'
+                   ), 0) AS paid_amount
+            FROM bills b
+            WHERE b.public_id = ANY(@BillPublicIds)
+              AND b.flat_id = @FlatId
+              AND b.society_id = @SocietyId
+              AND b.is_deleted = FALSE
+              AND b.status_code <> 'cancelled'
+            ORDER BY b.period ASC
+            FOR UPDATE";
+
+        public const string LockSelectedOpeningAdjustments = @"
+            SELECT a.id, a.public_id, a.remaining_amount
+            FROM adjustments a
+            WHERE a.public_id = ANY(@AdjustmentPublicIds)
+              AND a.flat_id = @FlatId
+              AND a.society_id = @SocietyId
+              AND a.entry_type = @EntryType
+              AND a.is_deleted = FALSE
             FOR UPDATE";
 
         /// <summary>
@@ -86,39 +127,32 @@ namespace SocietyLedger.Infrastructure.Services.Common
         /// </summary>
         public const string InsertMaintenancePayment = @"
             INSERT INTO maintenance_payments
-                (society_id, flat_id, bill_id, adjustment_id, amount, payment_date, payment_mode_id,
+                (society_id, flat_id, receipt_id, bill_id, adjustment_id, amount, payment_date, payment_mode_id,
                  reference_number, receipt_url, notes, recorded_by, idempotency_key, created_at, category)
             VALUES
-                (@SocietyId, @FlatId, @BillId, @AdjustmentId, @Amount, @PaymentDate, @PaymentModeId,
-                 @ReferenceNumber, @ReceiptUrl, @Notes, @RecordedBy, @IdempotencyKey, @Now, CAST(@Category AS payment_category))
+                (@SocietyId, @FlatId, @ReceiptId, @BillId, @AdjustmentId, @Amount, @PaymentDate, @PaymentModeId,
+                 @ReferenceNumber, @ReceiptUrl, @Notes, @RecordedBy, @IdempotencyKey, @Now,
+                 CAST(COALESCE(@Category, 'maintenance') AS payment_category))
             RETURNING id";
 
         /// <summary>
         /// Updates the accumulated paid amount and derived status on a bill after each FIFO allocation step.
-        /// Sets 'paid' when fully settled, 'overdue' when partially paid and past due date, else 'partial'.
         /// </summary>
         public const string UpdateBillPayment = @"
             UPDATE bills
             SET    paid_amount = @PaidAmount,
-                   status_code = CASE
-                       WHEN @PaidAmount >= amount
-                           THEN 'paid'
-                       WHEN due_date IS NOT NULL AND due_date < NOW()
-                           THEN 'overdue'
-                       WHEN @PaidAmount > 0 AND (due_date IS NULL OR due_date >= NOW())
-                           THEN 'partial'
-                       ELSE 'unpaid'
-                   END,
+                   status_code = @StatusCode,
                    updated_at  = @Now
-            WHERE  id         = @BillId
-              AND  society_id = @SocietyId
-              AND  is_deleted = FALSE";
+            WHERE  id = @BillId";
 
         /// <summary>
         /// Loads all allocation rows associated with a given idempotency key. Used to reconstruct the response on duplicate (idempotent) submissions without re-running any write operations.
         /// </summary>
         public const string GetAllocationsByIdempotencyKey = @"
-            SELECT mp.bill_id,
+            SELECT mp.id,
+                   mp.receipt_id,
+                   mp.flat_id,
+                   mp.bill_id,
                    b.public_id                  AS bill_public_id,
                    b.period                     AS period,
                    mp.adjustment_id,
@@ -131,6 +165,7 @@ namespace SocietyLedger.Infrastructure.Services.Common
             LEFT JOIN adjustments a ON a.id = mp.adjustment_id
             WHERE  mp.society_id      = @SocietyId
               AND  mp.idempotency_key = @IdempotencyKey
+              AND  mp.is_deleted = FALSE
             ORDER  BY mp.id";
 
         /// <summary>
@@ -141,7 +176,59 @@ namespace SocietyLedger.Infrastructure.Services.Common
             UPDATE maintenance_payments
             SET    outstanding_after_payment = @OutstandingAfterPayment
             WHERE  society_id      = @SocietyId
-              AND  idempotency_key = @IdempotencyKey";
+              AND  receipt_id      = @ReceiptId
+              AND  is_deleted      = FALSE";
+
+        public const string RecalculateBillPayment = @"
+            UPDATE bills b
+            SET paid_amount = totals.paid_amount,
+                status_code = CASE
+                    WHEN b.amount = 0 THEN 'paid'
+                    WHEN totals.paid_amount <= 0 THEN 'unpaid'
+                    WHEN totals.paid_amount >= b.amount THEN 'paid'
+                    ELSE 'partial'
+                END,
+                updated_at = @Now
+            FROM (
+                SELECT b2.id,
+                       COALESCE(SUM(mp.amount), 0) AS paid_amount
+                FROM bills b2
+                LEFT JOIN maintenance_payments mp
+                  ON mp.bill_id = b2.id
+                 AND mp.is_deleted = FALSE
+                 AND mp.reversed_at IS NULL
+                 AND LOWER(CAST(mp.category AS text)) = 'maintenance'
+                WHERE b2.id = @BillId
+                GROUP BY b2.id
+            ) totals
+            WHERE b.id = totals.id";
+
+        public const string ReceiptRows = @"
+            SELECT id, bill_id, adjustment_id, amount
+            FROM maintenance_payments
+            WHERE society_id = @SocietyId
+              AND receipt_id = @ReceiptId
+              AND is_deleted = FALSE
+              AND reversed_at IS NULL
+            FOR UPDATE";
+
+        public const string ReverseReceiptRows = @"
+            UPDATE maintenance_payments
+            SET is_deleted = TRUE,
+                deleted_at = @Now,
+                reversed_at = @Now,
+                reversed_by = @UserId,
+                reversal_reason = @Reason
+            WHERE society_id = @SocietyId
+              AND receipt_id = @ReceiptId
+              AND is_deleted = FALSE
+              AND reversed_at IS NULL";
+
+        public const string RestoreAdjustment = @"
+            UPDATE adjustments
+            SET remaining_amount = remaining_amount + @Amount
+            WHERE id = @AdjustmentId
+              AND society_id = @SocietyId";
 
         // ── Maintenance Summary (4 focused, index-friendly queries) ──────────
 
@@ -161,34 +248,31 @@ namespace SocietyLedger.Infrastructure.Services.Common
         public const string SummaryTotalCollected = @"
             SELECT COALESCE(SUM(mp.amount), 0)
             FROM   maintenance_payments mp
-            WHERE  mp.society_id = @SocietyId
-              AND  mp.bill_id    IS NOT NULL
+            JOIN   bills b ON b.id = mp.bill_id
+            WHERE  b.society_id  = @SocietyId
+              AND  b.period      = @Period
               AND  mp.is_deleted = FALSE
-              AND  to_char(mp.payment_date, 'YYYY-MM') = @Period
-              AND  (mp.category IS NULL OR LOWER(CAST(mp.category AS text)) = 'maintenance')";
+              AND  mp.reversed_at IS NULL
+              AND  LOWER(CAST(mp.category AS text)) = 'maintenance'";
 
         /// <summary>
         /// Remaining unpaid balance on bills for the period. Uses (amount − paid_amount) > 0 rather than status_code for accuracy.
         /// </summary>
         public const string SummaryBillOutstanding = @"
-            SELECT COALESCE(SUM(amount - COALESCE(paid_amount, 0)), 0)
-            FROM   bills
-            WHERE  society_id                        = @SocietyId
-              AND  period                            = @Period
-              AND  is_deleted                        = FALSE
-              AND  (amount - COALESCE(paid_amount, 0)) > 0";
-
-        /// <summary>
-        /// Sum of non-maintenance payments (other income) collected in the specified period.
-        /// Excludes rows where category = 'maintenance'. Uses to_char(payment_date, 'YYYY-MM') = @Period for period filtering.
-        /// </summary>
-        public const string SummaryOtherIncomeForPeriod = @"
-                        SELECT COALESCE(SUM(mp.amount), 0)
-                        FROM   maintenance_payments mp
-                        WHERE  mp.society_id = @SocietyId
-                            AND  mp.is_deleted = FALSE
-                            AND  to_char(mp.payment_date, 'YYYY-MM') = @Period
-                            AND  (mp.category IS NULL OR LOWER(CAST(mp.category AS text)) <> 'maintenance')";
+            SELECT COALESCE(SUM(GREATEST(b.amount - COALESCE(p.paid_amount, 0), 0)), 0)
+            FROM bills b
+            LEFT JOIN (
+                SELECT bill_id, SUM(amount) AS paid_amount
+                FROM maintenance_payments
+                WHERE is_deleted = FALSE
+                  AND reversed_at IS NULL
+                  AND bill_id IS NOT NULL
+                  AND LOWER(CAST(category AS text)) = 'maintenance'
+                GROUP BY bill_id
+            ) p ON p.bill_id = b.id
+            WHERE b.society_id = @SocietyId
+              AND b.period = @Period
+              AND b.is_deleted = FALSE";
 
         /// <summary>
         /// Sum of all pre-system opening-balance dues still owed across the society. Not period-specific: these dues exist until each flat's adjustment is fully cleared by FIFO payments.
@@ -200,152 +284,5 @@ namespace SocietyLedger.Infrastructure.Services.Common
               AND  entry_type       = @EntryType
               AND  remaining_amount > 0
               AND  is_deleted       = FALSE";
-
-        // ── Maintenance Summary CTE ────────────────────────────────────────────────
-
-        /// <summary>
-        /// Single CTE that returns total charges, collected, bill outstanding, and opening-balance
-        /// remaining for a society period — all in one round-trip.
-        /// Parameters: @SocietyId, @Period, @EntryType.
-        /// Maps to <see cref="SocietyLedger.Infrastructure.Services.Common.SummaryRow"/>.
-        /// </summary>
-        public const string MaintenanceSummary = @"
-            WITH charges AS (
-                SELECT COALESCE(SUM(amount), 0) AS v
-                FROM   bills
-                WHERE  society_id = @SocietyId AND period = @Period AND is_deleted = FALSE
-            ),
-            collected AS (
-                SELECT COALESCE(SUM(mp.amount), 0) AS v
-                FROM   maintenance_payments mp
-                WHERE  mp.society_id = @SocietyId
-                  AND  mp.bill_id IS NOT NULL
-                  AND  mp.is_deleted = FALSE
-                  AND  to_char(mp.payment_date, 'YYYY-MM') = @Period
-                  AND  (mp.category IS NULL OR LOWER(CAST(mp.category AS text)) = 'maintenance')
-            ),
-            outstanding AS (
-                SELECT COALESCE(SUM(amount - COALESCE(paid_amount, 0)), 0) AS v
-                FROM   bills
-                WHERE  society_id  = @SocietyId AND period = @Period AND is_deleted = FALSE
-                  AND  status_code != 'cancelled'
-                  AND  (amount - COALESCE(paid_amount, 0)) > 0
-            ),
-            ob AS (
-                SELECT COALESCE(SUM(remaining_amount), 0) AS v
-                FROM   adjustments
-                WHERE  society_id = @SocietyId AND entry_type = @EntryType
-                  AND  remaining_amount > 0 AND is_deleted = FALSE
-            )
-            SELECT
-                charges.v     AS ""TotalCharges"",
-                collected.v   AS ""TotalCollected"",
-                outstanding.v AS ""BillOutstanding"",
-                ob.v          AS ""ObRemaining""
-            FROM charges, collected, outstanding, ob";
-
-        /// <summary>
-        /// Atomically recalculates a bill's <c>paid_amount</c> and <c>status_code</c> after a
-        /// maintenance payment row is soft-deleted. Single UPDATE with correlated sub-SELECTs —
-        /// no read-then-write race condition.
-        /// When paid_amount drops to zero, restores 'overdue' if due_date has passed, else 'unpaid'.
-        /// Parameter: @BillId (bigint).
-        /// </summary>
-        public const string RecalculateBillAfterPaymentDelete = @"
-            UPDATE bills
-            SET    paid_amount = COALESCE((
-                       SELECT SUM(amount)
-                       FROM   maintenance_payments
-                       WHERE  bill_id    = @BillId
-                         AND  is_deleted = FALSE
-                   ), 0),
-                   status_code = CASE
-                       WHEN COALESCE((
-                           SELECT SUM(amount)
-                           FROM   maintenance_payments
-                           WHERE  bill_id    = @BillId
-                             AND  is_deleted = FALSE
-                       ), 0) >= amount
-                           THEN 'paid'
-                       WHEN due_date IS NOT NULL AND due_date < NOW()
-                           THEN 'overdue'
-                       WHEN COALESCE((
-                           SELECT SUM(amount)
-                           FROM   maintenance_payments
-                           WHERE  bill_id    = @BillId
-                             AND  is_deleted = FALSE
-                       ), 0) > 0 AND (due_date IS NULL OR due_date >= NOW())
-                           THEN 'partial'
-                       ELSE 'unpaid'
-                   END,
-                   updated_at = NOW()
-            WHERE  id         = @BillId
-              AND  is_deleted = FALSE";
-
-        // ── Advance re-allocation after bill generation ────────────────────────────────────
-
-        /// <summary>
-        /// Step 1 of advance re-allocation: links unallocated advance payment rows (bill_id IS NULL,
-        /// adjustment_id IS NULL) to a newly generated bill, FIFO order, up to the bill's amount.
-        /// A row is split when it straddles the boundary (running total exceeds the bill amount):
-        /// the portion up to the boundary is linked to the bill; the remainder is left unlinked.
-        /// Parameters: @BillId, @FlatId, @SocietyId, @Now.
-        /// </summary>
-        public const string LinkAdvancesToNewBill = @"
-            WITH ranked AS (
-                SELECT id,
-                       amount,
-                       SUM(amount) OVER (ORDER BY created_at, id ROWS UNBOUNDED PRECEDING) AS running_total
-                FROM   maintenance_payments
-                WHERE  flat_id        = @FlatId
-                  AND  society_id     = @SocietyId
-                  AND  bill_id        IS NULL
-                  AND  adjustment_id  IS NULL
-                  AND  is_deleted     = FALSE
-                ORDER  BY created_at, id
-                FOR UPDATE
-            ),
-            bill_amount AS (
-                SELECT amount FROM bills WHERE id = @BillId AND society_id = @SocietyId
-            )
-            UPDATE maintenance_payments mp
-            SET    bill_id     = @BillId,
-                   updated_at  = @Now
-            FROM   ranked r, bill_amount ba
-            WHERE  mp.id = r.id
-              AND  r.running_total <= ba.amount";
-
-        /// <summary>
-        /// Step 2 of advance re-allocation: after linking rows, recalculates the bill's
-        /// paid_amount and status_code from scratch using the now-linked payment rows.
-        /// Parameters: @BillId, @SocietyId, @Now.
-        /// </summary>
-        public const string RecalculateBillFromLinkedAdvances = @"
-            UPDATE bills
-            SET    paid_amount = COALESCE((
-                       SELECT SUM(amount)
-                       FROM   maintenance_payments
-                       WHERE  bill_id     = @BillId
-                         AND  is_deleted  = FALSE
-                   ), 0),
-                   status_code = CASE
-                       WHEN COALESCE((
-                                SELECT SUM(amount) FROM maintenance_payments
-                                WHERE bill_id = @BillId AND is_deleted = FALSE
-                            ), 0) >= amount
-                           THEN 'paid'
-                       WHEN due_date IS NOT NULL AND due_date < NOW()
-                           THEN 'overdue'
-                       WHEN COALESCE((
-                                SELECT SUM(amount) FROM maintenance_payments
-                                WHERE bill_id = @BillId AND is_deleted = FALSE
-                            ), 0) > 0
-                           THEN 'partial'
-                       ELSE status_code
-                   END,
-                   updated_at  = @Now
-            WHERE  id         = @BillId
-              AND  society_id = @SocietyId
-              AND  is_deleted = FALSE";
     }
 }

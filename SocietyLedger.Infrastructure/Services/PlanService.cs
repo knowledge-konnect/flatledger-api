@@ -2,7 +2,6 @@ using Microsoft.Extensions.Logging;
 using SocietyLedger.Application.DTOs.Plan;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
-using SocietyLedger.Application.Mappings;
 using SocietyLedger.Domain.Exceptions;
 
 namespace SocietyLedger.Infrastructure.Services
@@ -21,16 +20,36 @@ namespace SocietyLedger.Infrastructure.Services
         public async Task<IEnumerable<PlanResponse>> GetActivePlansAsync()
         {
             var plans = await _planRepository.GetActivePlansAsync();
-            return plans.Select(p => p.ToResponse());
+            return plans.Select(p => new PlanResponse
+            {
+                Id = p.Id,
+                Name = p.Name,
+                Price = p.Price,
+                MonthlyAmount = p.MonthlyAmount,
+                Currency = p.Currency,
+                IsActive = p.IsActive,
+                CreatedAt = p.CreatedAt,
+                DurationMonths = p.DurationMonths
+            });
         }
 
-        public async Task<PlanResponse> GetPlanByIdAsync(Guid id)
+        public async Task<PlanResponse?> GetPlanByIdAsync(Guid id)
         {
             var plan = await _planRepository.GetByIdAsync(id);
             if (plan == null)
                 throw new NotFoundException("Plan", id.ToString());
 
-            return plan.ToResponse();
+            return new PlanResponse
+            {
+                Id = plan.Id,
+                Name = plan.Name,
+                Price = plan.Price,
+                MonthlyAmount = plan.MonthlyAmount,
+                Currency = plan.Currency,
+                IsActive = plan.IsActive,
+                CreatedAt = plan.CreatedAt,
+                DurationMonths = plan.DurationMonths
+            };
         }
     }
 }

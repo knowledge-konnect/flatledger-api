@@ -8,18 +8,19 @@ namespace SocietyLedger.Application.DTOs.Flat
         public decimal OpeningBalance { get; set; }
         public decimal ClosingBalance { get; set; }
         public List<FlatLedgerEntryDto> Entries { get; set; } = new List<FlatLedgerEntryDto>();
-
-        /// <summary>
-        /// All non-cancelled bills for this flat with their current status.
-        /// Used by the frontend to detect which bills were cleared by a payment.
-        /// </summary>
+        // Additive bill projection used by payment allocation UI. Entries remain
+        // the original ledger contract for existing consumers.
         public List<FlatLedgerBillDto> Bills { get; set; } = new List<FlatLedgerBillDto>();
-
-        /// <summary>Total outstanding (OB + bill dues - unallocated advance).</summary>
+        public List<FlatLedgerOpeningBalanceDto> OpeningBalances { get; set; } = new List<FlatLedgerOpeningBalanceDto>();
         public decimal TotalOutstanding { get; set; }
-
-        /// <summary>Sum of advance payments not yet linked to any bill.</summary>
         public decimal TotalAdvance { get; set; }
+    }
+
+    public class FlatLedgerOpeningBalanceDto
+    {
+        public Guid AdjustmentPublicId { get; set; }
+        public string? Description { get; set; }
+        public decimal RemainingAmount { get; set; }
     }
 
     public class FlatLedgerBillDto

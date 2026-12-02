@@ -3,6 +3,7 @@ namespace SocietyLedger.Application.DTOs.OpeningBalance
     public class OpeningBalanceStatusResponse
     {
         public bool IsApplied { get; set; }
+        public bool IsConfirmedNone { get; set; }
 
         /// <summary>
         /// Financial event date of the opening entry (transaction_date).

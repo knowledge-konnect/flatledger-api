@@ -50,36 +50,25 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             return entity?.ToDomain();
         }
 
-        public async Task<DateOnly?> GetOnboardingDateAsync(long societyId) =>
-            await _db.societies
-                .AsNoTracking()
-                .Where(s => s.id == societyId && !s.is_deleted)
-                .Select(s => (DateOnly?)s.onboarding_date)
-                .FirstOrDefaultAsync();
+        public async Task<Society?> UpdateProfileAsync(Guid publicId, string name, string? address, string? city,
+            string? state, string? country, string? pincode)
+        {
+            var entity = await _db.societies.FirstOrDefaultAsync(s => s.public_id == publicId && !s.is_deleted);
+            if (entity is null) return null;
 
-        public async Task<long?> GetSocietyIdByUserIdAsync(long userId) =>
-            await _db.users
-                .Where(u => u.id == userId)
-                .Select(u => (long?)u.society_id)
-                .FirstOrDefaultAsync();
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException("Society name cannot be empty.", nameof(name));
 
-        public Task<int> CountActiveFlatsBySocietyAsync(long societyId) =>
-            _db.flats.CountAsync(f => f.society_id == societyId && !f.is_deleted);
+            entity.name = name.Trim();
+            entity.address = address;
+            entity.city = city;
+            entity.state = state;
+            entity.pincode = pincode;
+            entity.updated_at = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
+            return entity.ToDomain();
+        }
 
         public async Task SaveChangesAsync() => await _db.SaveChangesAsync();
-
-        public async Task<IReadOnlyList<long>> GetAllActiveIdsAsync() =>
-            await _db.societies
-                .Where(s => !s.is_deleted)
-                .Select(s => s.id)
-                .ToListAsync();
-
-        public async Task<IReadOnlyDictionary<long, DateOnly>> GetAllActiveOnboardingDatesAsync() =>
-            (await _db.societies
-                .AsNoTracking()
-                .Where(s => !s.is_deleted)
-                .Select(s => new { s.id, s.onboarding_date })
-                .ToListAsync())
-            .ToDictionary(s => s.id, s => s.onboarding_date);
     }
 }

@@ -14,6 +14,12 @@ namespace SocietyLedger.Application.Interfaces.Services
         /// </summary>
         Task<OpeningBalanceStatusResponse> GetStatusAsync(long societyId);
 
+        /// <summary>Records that the society has no prior opening balances.</summary>
+        Task ConfirmNoBalancesAsync(long societyId);
+
+        /// <summary>Removes the no-balances confirmation before opening balances are applied.</summary>
+        Task UndoNoBalancesConfirmationAsync(long societyId);
+
         /// <summary>
         /// Get opening balance summary for a society.
         /// </summary>

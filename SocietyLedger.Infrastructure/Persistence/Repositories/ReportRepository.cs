@@ -64,18 +64,17 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             long societyId, DateOnly? startDate, DateOnly? endDate,
             int page, int pageSize, CancellationToken ct = default)
         {
-            if (page < 1) page = 1;
+            if (page     < 1) page     = 1;
             if (pageSize < 1) pageSize = 50;
 
             var offset = (page - 1) * pageSize;
 
             // Two independent read-only queries — run on separate connections so they
             // execute genuinely in parallel without blocking each other.
-            await using var dataConn = (NpgsqlConnection)_connectionFactory.CreateConnection();
-            await using var countConn = (NpgsqlConnection)_connectionFactory.CreateConnection();
+            await using var dataConn  = (NpgsqlConnection)_connectionFactory.CreateConnection();
 
             // Open both connections concurrently to minimise connection-acquisition latency.
-            await Task.WhenAll(dataConn.OpenAsync(ct), countConn.OpenAsync(ct));
+            await dataConn.OpenAsync(ct);
 
             const string dataSql =
                 "SELECT * FROM public.get_maintenance_payment_register(" +
@@ -83,7 +82,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
 
             // Build parameter bags — date params with explicit DbType.Date so Npgsql
             // sends PostgreSQL 'date' (not 'timestamp without time zone').
-            var dataParams = PagedDateParams(societyId, startDate, endDate, pageSize, offset);
+            var dataParams  = PagedDateParams(societyId, startDate, endDate, pageSize, offset);
 
             // Only one query needed; total_count comes from the result set.
             var rows = await dataConn.QueryAsync<PaymentRegisterRow>(
@@ -95,21 +94,28 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             var items = rows
                 .Select(r => new PaymentRegisterDto
                 {
-                    DatePaid = DateOnly.FromDateTime(r.date_paid),
-                    FlatNo = r.flat_no,
-                    OwnerName = r.owner_name,
-                    Amount = r.amount,
-                    Category = r.category,
+                    DatePaid    = DateOnly.FromDateTime(r.date_paid),
+                    FlatNo      = r.flat_no,
+                    OwnerName   = r.owner_name,
+                    Amount      = r.amount,
                     PaymentMode = r.payment_mode,
-                    Reference = r.reference,
-                    Notes = r.notes,
-                    Period = r.period,
+                    Reference   = r.reference,
+                    Notes       = r.notes,
+                    Period      = r.period,
                     PeriodLabel = r.period_label,
-                    RecordedBy = r.recorded_by
+                    RecordedBy  = r.recorded_by
                 })
                 .ToList();   // materialise once; avoid double-enumeration
 
             return new PagedResult<PaymentRegisterDto>(items, totalCount, page, pageSize);
+        }
+
+        public async Task<ExpenseByCategoryDto> GetExpenseByCategoryAsync(
+            long societyId, DateOnly? startDate, DateOnly? endDate, CancellationToken ct = default)
+        {
+            const string sql = "SELECT public.get_expense_by_category(@SocietyId, @StartDate::date, @EndDate::date)";
+            var json = await QueryJsonAsync(sql, DateParams(societyId, startDate, endDate), ct);
+            return Deserialize<ExpenseByCategoryDto>(json) ?? new ExpenseByCategoryDto();
         }
 
         public async Task<MonthlyReportDto> GetMonthlyReportDataAsync(
@@ -142,13 +148,13 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
 
         private async Task<string> QueryJsonAsync(string sql, object parameters, CancellationToken ct)
         {
-            using var connection = (NpgsqlConnection)_connectionFactory.CreateConnection();
-            await connection.OpenAsync(ct);
+            using var connection = _connectionFactory.CreateConnection() as NpgsqlConnection;
+            await connection!.OpenAsync(ct);
             var result = await connection.QueryFirstOrDefaultAsync<string>(sql, parameters, commandTimeout: 30);
             return result ?? "{}";
         }
 
-        private T? Deserialize<T>(string json)
+        private static T? Deserialize<T>(string json)
         {
             if (string.IsNullOrWhiteSpace(json) || json == "{}")
                 return default;
@@ -179,16 +185,14 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
 
                 return JsonSerializer.Deserialize<T>(payload.GetRawText(), options);
             }
-            catch (Exception ex)
+            catch
             {
-                _logger.LogError(ex, "JSON deserialization failed for type {Type}. Retrying with raw JSON.", typeof(T).Name);
                 try
                 {
                     return JsonSerializer.Deserialize<T>(json, options);
                 }
-                catch (Exception ex2)
+                catch
                 {
-                    _logger.LogError(ex2, "JSON deserialization retry also failed for type {Type}.", typeof(T).Name);
                     return default;
                 }
             }
@@ -202,39 +206,14 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 root = root[0];
             }
 
-            // PostgreSQL function wrappers can be returned as:
-            //   { "get_monthly_report": { ...payload... } }
-            //   [ { "get_monthly_report": { ...payload... } } ]
-            //   { "get_yearly_report": { ...payload... } }
+            // Unwrap single-property objects where the value is the actual payload.
             while (root.ValueKind == JsonValueKind.Object)
             {
                 var props = root.EnumerateObject().ToList();
                 if (props.Count != 1)
                     break;
 
-                var only = props[0];
-                var name = only.Name;
-
-                // If the object is exactly a function wrapper, unwrap the payload.
-                if (name.StartsWith("get_", StringComparison.OrdinalIgnoreCase) ||
-                    name.StartsWith("get", StringComparison.OrdinalIgnoreCase))
-                {
-                    root = only.Value;
-                    continue;
-                }
-
-                // Otherwise, unwrap a single-property object if it is just a wrapper.
-                root = only.Value;
-                if (root.ValueKind != JsonValueKind.Object)
-                    break;
-
-                // Guard against loops on a true single-property object that is not a wrapper.
-                if (root.EnumerateObject().Count() == 1)
-                {
-                    continue;
-                }
-
-                break;
+                root = props[0].Value;
             }
 
             return root;
@@ -249,7 +228,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             p.Add("SocietyId", societyId);
             // Npgsql 6+ maps DateOnly → PostgreSQL 'date', avoiding ambiguous timestamp inference.
             p.Add("StartDate", start.HasValue ? (object)start.Value : DBNull.Value, DbType.Date);
-            p.Add("EndDate", end.HasValue ? (object)end.Value : DBNull.Value, DbType.Date);
+            p.Add("EndDate",   end.HasValue   ? (object)end.Value   : DBNull.Value, DbType.Date);
             return p;
         }
 
@@ -260,7 +239,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             long societyId, DateOnly? start, DateOnly? end, int limit, int offset)
         {
             var p = DateParams(societyId, start, end);
-            p.Add("p_limit", limit);
+            p.Add("p_limit",  limit);
             p.Add("p_offset", offset);
             return p;
         }
@@ -275,17 +254,16 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         //  This record stays private; callers always receive PaymentRegisterDto.
         // ------------------------------------------------------------------ //
         private sealed record PaymentRegisterRow(
-            DateTime date_paid,
-            string flat_no,
-            string owner_name,
-            decimal amount,
-            string? category,
-            string? payment_mode,
-            string? reference,
-            string? notes,
-            string? period,
-            string? period_label,
-            string? recorded_by,
-            long total_count);
+            DateTime  date_paid,
+            string    flat_no,
+            string    owner_name,
+            decimal   amount,
+            string?   payment_mode,
+            string?   reference,
+            string?   notes,
+            string?   period,
+            string?   period_label,
+            string?   recorded_by,
+            long      total_count);
     }
 }
