@@ -72,6 +72,10 @@ public partial class user
     [Column(TypeName = "timestamp without time zone")]
     public DateTime? password_reset_expires_at { get; set; }
 
+    public decimal monthly_amount { get; set; }
+
+    public string? subscription_plan { get; set; }
+
     [InverseProperty("created_byNavigation")]
     public virtual ICollection<adjustment> adjustments { get; set; } = new List<adjustment>();
 

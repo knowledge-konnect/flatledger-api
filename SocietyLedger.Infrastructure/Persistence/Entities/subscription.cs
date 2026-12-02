@@ -17,6 +17,7 @@ public partial class subscription
 
     public long user_id { get; set; }
 
+    [Column("society_id")]
     public long society_id { get; set; }
 
     public Guid plan_id { get; set; }
@@ -58,9 +59,7 @@ public partial class subscription
     [InverseProperty("subscriptions")]
     public virtual user user { get; set; } = null!;
 
-    public long society_id { get; set; }
-
-    /// <summary>The society this subscription belongs to. No inverse navigation to keep the society entity lean.</summary>
     [ForeignKey("society_id")]
+    [InverseProperty("subscriptions")]
     public virtual society society { get; set; } = null!;
 }

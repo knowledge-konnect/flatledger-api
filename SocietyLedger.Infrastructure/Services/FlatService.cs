@@ -17,17 +17,44 @@ namespace SocietyLedger.Infrastructure.Services
         private readonly IUserContext _userContext;
         private readonly AppDbContext _db;
         private readonly ILogger<FlatService> _logger;
+        private readonly IBillRepository? _billRepo;
+        private readonly IMaintenanceConfigRepository? _maintConfigRepo;
+        private readonly IBillingService? _billingService;
+        private readonly IAdjustmentRepository? _adjustmentRepo;
+        private readonly IMaintenancePaymentRepository? _mpRepo;
 
         public FlatService(
-            IFlatRepository repo, 
+            IFlatRepository repo,
             IUserContext userContext,
             AppDbContext db,
             ILogger<FlatService> logger)
         {
-            _repo = repo ?? throw new ArgumentNullException(nameof(repo));
-            _userContext = userContext ?? throw new ArgumentNullException(nameof(userContext));
-            _db = db ?? throw new ArgumentNullException(nameof(db));
-            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _repo = repo;
+            _userContext = userContext;
+            _db = db;
+            _logger = logger;
+        }
+
+        public FlatService(
+            IFlatRepository repo,
+            IBillRepository billRepo,
+            IUserContext userContext,
+            AppDbContext db,
+            ILogger<FlatService> logger,
+            IMaintenanceConfigRepository maintConfigRepo,
+            IBillingService billingService,
+            IAdjustmentRepository adjustmentRepo,
+            IMaintenancePaymentRepository mpRepo)
+        {
+            _repo = repo;
+            _userContext = userContext;
+            _db = db;
+            _logger = logger;
+            _billRepo = billRepo;
+            _maintConfigRepo = maintConfigRepo;
+            _billingService = billingService;
+            _adjustmentRepo = adjustmentRepo;
+            _mpRepo = mpRepo;
         }
 
         /// <summary>
@@ -100,7 +127,7 @@ namespace SocietyLedger.Infrastructure.Services
             _logger.LogInformation("Flat created successfully for FlatNo {FlatNo}", dto.FlatNo);
             return MapToDto(domain);
         }
-        
+
 
         /// <summary>
         /// Get a flat by its public UUID with tenant isolation.
@@ -190,7 +217,7 @@ namespace SocietyLedger.Infrastructure.Services
             _logger.LogInformation("Flat updated successfully for PublicId {PublicId}", dto.PublicId);
             return MapToDto(existing);
         }
-        
+
 
         /// <summary>
         /// Delete a flat by its public UUID with tenant isolation. Returns true if deleted, false if not found.
@@ -225,7 +252,7 @@ namespace SocietyLedger.Infrastructure.Services
             return true;
         }
 
-       
+
         public async Task<IEnumerable<FlatStatusDto>> GetAllAsync()
         {
             var statuses = await _repo.GetAllAsync();
@@ -238,6 +265,12 @@ namespace SocietyLedger.Infrastructure.Services
         public async Task<FlatLedgerResponse> GetFlatLedgerAsync(Guid publicId, long userId, DateTime? startDate = null, DateTime? endDate = null)
         {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var startDateUtc = startDate.HasValue
+                ? DateTime.SpecifyKind(startDate.Value, DateTimeKind.Utc)
+                : (DateTime?)null;
+            var endDateUtc = endDate.HasValue
+                ? DateTime.SpecifyKind(endDate.Value, DateTimeKind.Utc)
+                : (DateTime?)null;
 
             // Get flat by publicId and verify it belongs to user's society
             var flat = await _db.flats.AsNoTracking().FirstOrDefaultAsync(f => f.public_id == publicId && f.society_id == societyId);
@@ -255,10 +288,18 @@ namespace SocietyLedger.Infrastructure.Services
                          && a.entry_type == EntryTypeCodes.OpeningBalance
                          && !a.is_deleted);
 
-            if (startDate.HasValue)
-                adjustmentsQuery = adjustmentsQuery.Where(a => a.created_at >= startDate.Value);
-            if (endDate.HasValue)
-                adjustmentsQuery = adjustmentsQuery.Where(a => a.created_at <= endDate.Value);
+            var paymentsQuery = _db.maintenance_payments.AsNoTracking()
+                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null);
+
+            if (startDateUtc.HasValue)
+                adjustmentsQuery = adjustmentsQuery.Where(a => a.created_at >= startDateUtc.Value);
+            if (endDateUtc.HasValue)
+                adjustmentsQuery = adjustmentsQuery.Where(a => a.created_at <= endDateUtc.Value);
+
+            if (startDateUtc.HasValue)
+                paymentsQuery = paymentsQuery.Where(p => p.payment_date >= startDateUtc.Value);
+            if (endDateUtc.HasValue)
+                paymentsQuery = paymentsQuery.Where(p => p.payment_date <= endDateUtc.Value);
 
             var adjustments = await adjustmentsQuery
                 .OrderBy(a => a.created_at)
@@ -274,33 +315,25 @@ namespace SocietyLedger.Infrastructure.Services
                 .ToList();
 
             // Get all payments for the flat
-            var paymentsQuery = _db.maintenance_payments.AsNoTracking()
-                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null);
-
-            if (startDate.HasValue)
-                paymentsQuery = paymentsQuery.Where(p => p.payment_date >= startDate.Value);
-            if (endDate.HasValue)
-                paymentsQuery = paymentsQuery.Where(p => p.payment_date <= endDate.Value);
-
             var payments = await paymentsQuery
                 .OrderBy(p => p.payment_date)
                 .ToListAsync();
 
             // Calculate opening balance (sum of adjustments before startDate minus payments before startDate)
             decimal openingBalance = 0;
-            if (startDate.HasValue)
+            if (startDateUtc.HasValue)
             {
                 var adjustmentsBefore = await _db.adjustments.AsNoTracking()
-                    .Where(a => a.flat_id == flatId && a.created_at < startDate.Value && !a.is_deleted)
+                    .Where(a => a.flat_id == flatId && a.created_at < startDateUtc.Value && !a.is_deleted)
                     .SumAsync(a => (decimal?)a.amount) ?? 0;
 
                 var paymentsBefore = await _db.maintenance_payments.AsNoTracking()
-                    .Where(p => p.flat_id == flatId && p.payment_date < startDate.Value && !p.is_deleted && p.reversed_at == null)
+                    .Where(p => p.flat_id == flatId && p.payment_date < startDateUtc.Value && !p.is_deleted && p.reversed_at == null)
                     .SumAsync(p => (decimal?)p.amount) ?? 0;
 
                 var billsBefore = await _db.bills.AsNoTracking()
                     .Where(b => b.flat_id == flatId
-                             && b.generated_at < startDate.Value
+                             && b.generated_at < startDateUtc.Value
                              && !b.is_deleted
                              && b.status_code != BillStatusCodes.Cancelled)
                     .SumAsync(b => (decimal?)b.amount) ?? 0;
@@ -337,10 +370,10 @@ namespace SocietyLedger.Infrastructure.Services
                 .Where(b => b.flat_id == flatId
                          && !b.is_deleted
                          && b.status_code != BillStatusCodes.Cancelled);
-            if (startDate.HasValue)
-                billsQuery = billsQuery.Where(b => b.generated_at >= startDate.Value);
-            if (endDate.HasValue)
-                billsQuery = billsQuery.Where(b => b.generated_at <= endDate.Value);
+            if (startDateUtc.HasValue)
+                billsQuery = billsQuery.Where(b => b.generated_at >= startDateUtc.Value);
+            if (endDateUtc.HasValue)
+                billsQuery = billsQuery.Where(b => b.generated_at <= endDateUtc.Value);
 
             var bills = await billsQuery.OrderBy(b => b.generated_at).ToListAsync();
             var billIds = bills.Select(b => b.id).ToArray();
@@ -499,6 +532,128 @@ namespace SocietyLedger.Infrastructure.Services
         }
 
 
+        /// <summary>
+        /// Returns all flats for the logged-in user's society.
+        /// </summary>
+        public async Task<IEnumerable<FlatResponseDto>> GetBySocietyAsync(long userId)
+        {
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var list = await _repo.GetBySocietyIdAsync(societyId);
+            return list.Select(MapToDto);
+        }
+
+        /// <summary>
+        /// Create flats in bulk and optionally generate bills for the first month.
+        /// </summary>
+        public async Task<BulkCreateFlatsResponse> BulkCreateAsync(BulkCreateFlatsRequest request, long userId, bool skipBilling = false)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var succeeded = new List<FlatResponseDto>();
+            var failed = new List<BulkFlatFailure>();
+
+            for (var i = 0; i < request.Flats.Count; i++)
+            {
+                var item = request.Flats[i];
+                try
+                {
+                    var duplicate = await _repo.GetByFlatNoAndSocietyAsync(item.FlatNo.Trim().ToUpperInvariant(), societyId);
+                    if (duplicate != null)
+                        throw new DuplicateException("flat", "flat number");
+
+                    var create = new CreateFlatDto(item.FlatNo, item.OwnerName, item.ContactMobile,
+                        item.ContactEmail, null, null, null, null, item.StatusCode);
+                    succeeded.Add(await CreateAsync(create, userId));
+                }
+                catch (Exception ex)
+                {
+                    failed.Add(new BulkFlatFailure(i, item.FlatNo, ex.Message));
+                }
+            }
+
+            if (!skipBilling && succeeded.Count > 0 && _billingService != null)
+            {
+                var period = DateTime.UtcNow.ToString("yyyy-MM");
+                await _billingService.GenerateBillsAsync(userId, period);
+            }
+
+            return new BulkCreateFlatsResponse(succeeded, failed);
+        }
+
+        /// <summary>
+        /// Get financial summaries for multiple flats in bulk.
+        /// </summary>
+        public async Task<BulkFinancialSummaryResponse> GetBulkFinancialSummaryAsync(IEnumerable<Guid> flatPublicIds, long userId)
+        {
+            ArgumentNullException.ThrowIfNull(flatPublicIds);
+            var summaries = new Dictionary<string, FlatFinancialSummaryResponse>();
+            foreach (var flatId in flatPublicIds.Distinct())
+            {
+                try
+                {
+                    var summary = await GetFlatFinancialSummaryAsync(flatId, userId);
+                    summaries[flatId.ToString()] = summary;
+                }
+                catch (NotFoundException)
+                {
+                    // Unknown or cross-society flats are intentionally skipped.
+                }
+            }
+            return new BulkFinancialSummaryResponse { Summaries = summaries };
+        }
+
+        /// <summary>
+        /// Get a paged list of flats for the logged-in user's society, with optional search and filtering.
+        /// </summary>
+        public async Task<PagedFlatsResponse> GetPagedAsync(
+            long userId, string? search, string? statusCode, int page, int size,
+            string sortBy, string sortDir)
+        {
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var flats = (await _repo.GetBySocietyIdAsync(societyId)).ToList();
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                flats = flats.Where(f =>
+                    f.FlatNo.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    (f.OwnerName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (f.ContactEmail?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (f.ContactMobile?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+            }
+
+            if (!string.IsNullOrWhiteSpace(statusCode))
+                flats = flats.Where(f => string.Equals(f.StatusName, statusCode, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var descending = string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase);
+            flats = sortBy?.ToLowerInvariant() switch
+            {
+                "owner" or "ownername" => descending
+                    ? flats.OrderByDescending(f => f.OwnerName).ToList()
+                    : flats.OrderBy(f => f.OwnerName).ToList(),
+                "status" => descending
+                    ? flats.OrderByDescending(f => f.StatusName).ToList()
+                    : flats.OrderBy(f => f.StatusName).ToList(),
+                _ => descending
+                    ? flats.OrderByDescending(f => f.FlatNo).ToList()
+                    : flats.OrderBy(f => f.FlatNo).ToList()
+            };
+
+            page = Math.Max(page, 1);
+            size = Math.Max(size, 1);
+            var total = flats.Count;
+            var content = flats.Skip((page - 1) * size).Take(size).Select(MapToDto).ToList();
+
+            return new PagedFlatsResponse
+            {
+                Content = content,
+                TotalElements = total,
+                TotalPages = (int)Math.Ceiling(total / (double)size),
+                Page = page,
+                Size = size
+            };
+        }
+
         #region Mapping helpers
 
         private static FlatResponseDto MapToDto(Flat f)
@@ -510,6 +665,9 @@ namespace SocietyLedger.Infrastructure.Services
                 f.OwnerName,
                 f.ContactMobile,
                 f.ContactEmail,
+                f.TenantName,
+                f.TenantMobile,
+                f.TenantEmail,
                 f.MaintenanceAmount,
                 f.StatusId,
                 f.StatusName,

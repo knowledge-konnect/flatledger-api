@@ -228,7 +228,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 CancelledAt = src.cancelled_at,
                 CreatedAt = src.created_at,
                 UpdatedAt = src.updated_at,
-                Plan = src.plan?.ToDomain()
+                Plan = src.plan?.ToDomain(),
+                SocietyId = src.society_id,
             };
         }
 
@@ -250,7 +251,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 trial_end = src.TrialEnd,
                 cancelled_at = src.CancelledAt,
                 created_at = src.CreatedAt,
-                updated_at = src.UpdatedAt
+                updated_at = src.UpdatedAt,
+                society_id = src.SocietyId,
             };
         }
 
@@ -270,6 +272,12 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 MonthlyAmount = src.monthly_amount,
                 Currency = src.currency,
                 IsActive = src.is_active,
+                MaxFlats = src.max_flats,
+                PlanGroup = src.plan_group,
+                DiscountPercentage = src.discount_percentage,
+                DisplayOrder = src.display_order,
+                IsPopular = src.is_popular,
+                Description = src.description,
                 CreatedAt = src.created_at,
                 DurationMonths = src.duration_months
             };
@@ -287,6 +295,12 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 monthly_amount = src.MonthlyAmount,
                 currency = src.Currency,
                 is_active = src.IsActive,
+                max_flats = src.MaxFlats,
+                plan_group = src.PlanGroup,
+                discount_percentage = src.DiscountPercentage,
+                display_order = src.DisplayOrder,
+                is_popular = src.IsPopular,
+                description = src.Description,
                 created_at = src.CreatedAt,
                 duration_months = src.DurationMonths
             };
@@ -372,7 +386,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 Amount = src.amount,
                 Metadata = src.metadata,
                 CreatedAt = src.created_at,
-                Subscription = src.subscription?.ToDomain()
+                Subscription = src.subscription?.ToDomain(),
+                SocietyId = src.society_id,
             };
         }
 

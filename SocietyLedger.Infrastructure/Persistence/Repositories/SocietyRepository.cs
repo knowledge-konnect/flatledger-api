@@ -70,5 +70,48 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         }
 
         public async Task SaveChangesAsync() => await _db.SaveChangesAsync();
+
+        public async Task<DateOnly?> GetOnboardingDateAsync(long societyId)
+        {
+            var value = await _db.societies
+                .AsNoTracking()
+                .Where(s => s.id == societyId && !s.is_deleted)
+                .Select(s => (DateOnly?)s.onboarding_date)
+                .FirstOrDefaultAsync();
+            return value;
+        }
+
+        public async Task<long?> GetSocietyIdByUserIdAsync(long userId)
+        {
+            return await _db.users
+                .AsNoTracking()
+                .Where(u => u.id == userId && !u.is_deleted)
+                .Select(u => (long?)u.society_id)
+                .FirstOrDefaultAsync();
+        }
+
+        public async Task<int> CountActiveFlatsBySocietyAsync(long societyId)
+        {
+            return await _db.flats
+                .AsNoTracking()
+                .CountAsync(f => f.society_id == societyId && !f.is_deleted);
+        }
+
+        public async Task<IReadOnlyList<long>> GetAllActiveIdsAsync()
+        {
+            return await _db.societies
+                .AsNoTracking()
+                .Where(s => !s.is_deleted)
+                .Select(s => s.id)
+                .ToListAsync();
+        }
+
+        public async Task<IReadOnlyDictionary<long, DateOnly>> GetAllActiveOnboardingDatesAsync()
+        {
+            return await _db.societies
+                .AsNoTracking()
+                .Where(s => !s.is_deleted)
+                .ToDictionaryAsync(s => s.id, s => s.onboarding_date);
+        }
     }
 }

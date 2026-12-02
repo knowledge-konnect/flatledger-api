@@ -88,4 +88,7 @@ public partial class society
     [InverseProperty("society")]
     public virtual ICollection<user> users { get; set; } = new List<user>();
 
+    [InverseProperty("society")]
+    public virtual ICollection<subscription> subscriptions { get; set; } = new List<subscription>();
+
 }

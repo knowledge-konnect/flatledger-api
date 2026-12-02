@@ -115,7 +115,11 @@ namespace SocietyLedger.Api.Endpoints
                     Summary = "Get maintenance payments",
                     Description = "Retrieves all maintenance payments for the society. Optionally filter by period (YYYY-MM)."
                 )]
-            async ([FromQuery] string? period, IMaintenancePaymentService paymentService, HttpContext ctx) =>
+            async (IMaintenancePaymentService paymentService,
+                    HttpContext ctx,
+                    [FromQuery] string? period = null,
+                    [FromQuery] int page = 1,
+                    [FromQuery] int pageSize = 50) =>
                 {
                     var userId = ctx.GetUserId();
                     if (!string.IsNullOrEmpty(period))
@@ -126,7 +130,7 @@ namespace SocietyLedger.Api.Endpoints
                         }
                     }
 
-                    var result = await paymentService.GetMaintenancePaymentsBySocietyAsync(userId, period);
+                    var result = await paymentService.GetMaintenancePaymentsBySocietyAsync(userId, period, page, pageSize);
 
                     return Results.Ok(ApiResponse<ListMaintenancePaymentsResponse>.Success(
                         new ListMaintenancePaymentsResponse(result.ToList()),

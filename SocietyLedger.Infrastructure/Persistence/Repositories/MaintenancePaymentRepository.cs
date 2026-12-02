@@ -44,7 +44,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                     System.Globalization.DateTimeStyles.None, out var periodStartLocal))
             {
                 var periodStart = DateTime.SpecifyKind(periodStartLocal, DateTimeKind.Utc);
-                var periodEnd   = DateTime.SpecifyKind(periodStartLocal.AddMonths(1), DateTimeKind.Utc);
+                var periodEnd = DateTime.SpecifyKind(periodStartLocal.AddMonths(1), DateTimeKind.Utc);
                 query = query.Where(mp => mp.payment_date >= periodStart && mp.payment_date < periodEnd);
             }
 
@@ -65,13 +65,15 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                     ReferenceNumber = mp.reference_number,
                     ReceiptUrl = mp.receipt_url,
                     Notes = mp.notes,
+                    Category = mp.category,
                     RecordedBy = mp.recorded_by,
                     RecordedByName = mp.recorded_byNavigation != null ? mp.recorded_byNavigation.name : null,
                     CreatedAt = mp.created_at,
                     BillPublicId = mp.bill != null ? mp.bill.public_id : null,
                     Period = mp.bill != null ? mp.bill.period : mp.payment_date.ToString("yyyy-MM"),
                     OutstandingAfterPayment = mp.outstanding_after_payment
-                    ,ReversedAt = mp.reversed_at,
+                    ,
+                    ReversedAt = mp.reversed_at,
                     ReversedBy = mp.reversed_by,
                     ReversalReason = mp.reversal_reason
                 })
@@ -82,6 +84,40 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 .GroupBy(p => p.ReceiptId ?? p.PublicId)
                 .ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
             return payments.Select(p => p with { CashReceived = receiptTotals[p.ReceiptId ?? p.PublicId] });
+        }
+
+        public async Task<IEnumerable<MaintenancePaymentEntity>> GetBySocietyIdAsync(long societyId, string? period, int page, int pageSize)
+        {
+            var query = _db.maintenance_payments
+                .ForSociety(societyId)
+                .Where(mp => mp.reversed_at == null)
+                .AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(period)
+                && DateTime.TryParseExact(period + "-01", "yyyy-MM-dd", null,
+                    System.Globalization.DateTimeStyles.None, out var periodStart))
+            {
+                var periodStartUtc = new DateTime(periodStart.Year, periodStart.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+                var periodEndUtc = periodStartUtc.AddMonths(1);
+                query = query.Where(mp => mp.payment_date >= periodStartUtc && mp.payment_date < periodEndUtc);
+            }
+
+            page = Math.Max(page, 1);
+            pageSize = Math.Max(pageSize, 1);
+
+            var payments = await query
+                .Include(mp => mp.flat)
+                .Include(mp => mp.payment_mode)
+                .Include(mp => mp.recorded_byNavigation)
+                .Include(mp => mp.society)
+                .Include(mp => mp.bill)
+                .OrderByDescending(mp => mp.payment_date)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .AsNoTracking()
+                .ToListAsync();
+
+            return payments.Select(MapToDto);
         }
 
         public async Task<IEnumerable<MaintenancePaymentEntity>> GetByFlatPublicIdAsync(Guid flatPublicId)
@@ -102,6 +138,23 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 .GroupBy(p => p.ReceiptId ?? p.PublicId)
                 .ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
             return mapped.Select(p => p with { CashReceived = receiptTotals[p.ReceiptId ?? p.PublicId] });
+        }
+
+        public async Task<IEnumerable<MaintenancePaymentEntity>> GetByFlatPublicIdAsync(Guid flatPublicId, long societyId)
+        {
+            var payments = await _db.maintenance_payments
+                .ForSociety(societyId)
+                .Include(mp => mp.flat)
+                .Include(mp => mp.payment_mode)
+                .Include(mp => mp.recorded_byNavigation)
+                .Include(mp => mp.society)
+                .Include(mp => mp.bill)
+                .Where(mp => mp.flat!.public_id == flatPublicId && !mp.is_deleted && mp.reversed_at == null)
+                .OrderByDescending(mp => mp.payment_date)
+                .AsNoTracking()
+                .ToListAsync();
+
+            return payments.Select(MapToDto);
         }
 
         public async Task<MaintenancePaymentEntity> CreateAsync(MaintenancePaymentEntity payment)
@@ -126,6 +179,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 reference_number = payment.ReferenceNumber,
                 receipt_url = payment.ReceiptUrl,
                 notes = payment.Notes,
+                category = payment.Category,
                 recorded_by = payment.RecordedBy,
                 public_id = Guid.NewGuid(),
                 created_at = DateTime.UtcNow
@@ -148,6 +202,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 ReferenceNumber = entity.reference_number,
                 ReceiptUrl = entity.receipt_url,
                 Notes = entity.notes,
+                Category = entity.category,
                 RecordedBy = entity.recorded_by,
                 RecordedByName = payment.RecordedByName,
                 CreatedAt = entity.created_at
@@ -175,7 +230,11 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 PaymentModeId = payment.payment_mode_id,
                 ReferenceNumber = payment.reference_number,
                 ReceiptUrl = payment.receipt_url,
-                Notes = payment.notes
+                Notes = payment.notes,
+                Category = payment.category,
+                RecordedBy = payment.recorded_by,
+                RecordedByName = payment.recorded_byNavigation != null ? payment.recorded_byNavigation.name : null,
+                CreatedAt = payment.created_at
             };
 
             // Apply updates
@@ -188,6 +247,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             payment.reference_number = paymentDto.ReferenceNumber;
             payment.receipt_url = paymentDto.ReceiptUrl;
             payment.notes = paymentDto.Notes;
+            payment.category = paymentDto.Category;
 
             _db.maintenance_payments.Update(payment);
             await _db.SaveChangesAsync();
@@ -205,6 +265,37 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 payment.deleted_at = DateTime.UtcNow;
                 await _db.SaveChangesAsync();
             }
+        }
+
+        public async Task<IReadOnlyList<PaymentLedgerEntry>> GetByFlatIdForLedgerAsync(long flatId, long societyId, DateTime? startDate, DateTime? endDate)
+        {
+            var query = _db.maintenance_payments
+                .AsNoTracking()
+                .Where(p => p.flat_id == flatId && p.society_id == societyId
+                         && !p.is_deleted && p.reversed_at == null);
+            if (startDate.HasValue) query = query.Where(p => p.payment_date >= startDate.Value);
+            if (endDate.HasValue) query = query.Where(p => p.payment_date <= endDate.Value);
+
+            return await query
+                .OrderBy(p => p.payment_date)
+                .Select(p => new PaymentLedgerEntry(p.payment_date, p.amount, p.notes, p.reference_number))
+                .ToListAsync();
+        }
+
+        public async Task<decimal> GetTotalAmountBeforeDateAsync(long flatId, long societyId, DateTime before)
+        {
+            return await _db.maintenance_payments
+                .Where(p => p.flat_id == flatId && p.society_id == societyId
+                         && p.payment_date < before && !p.is_deleted && p.reversed_at == null)
+                .SumAsync(p => (decimal?)p.amount) ?? 0m;
+        }
+
+        public async Task<decimal> GetTotalPaidByFlatIdAsync(long flatId, long societyId)
+        {
+            return await _db.maintenance_payments
+                .Where(p => p.flat_id == flatId && p.society_id == societyId
+                         && !p.is_deleted && p.reversed_at == null)
+                .SumAsync(p => (decimal?)p.amount) ?? 0m;
         }
 
         private MaintenancePaymentEntity MapToDto(maintenance_payment payment)
@@ -229,7 +320,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 BillPublicId = payment.bill?.public_id,
                 Period = payment.bill?.period,
                 OutstandingAfterPayment = payment.outstanding_after_payment
-                ,ReversedAt = payment.reversed_at,
+                ,
+                ReversedAt = payment.reversed_at,
                 ReversedBy = payment.reversed_by,
                 ReversalReason = payment.reversal_reason
             };

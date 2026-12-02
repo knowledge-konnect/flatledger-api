@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
 using SocietyLedger.Application.DTOs.Billing;
@@ -6,6 +7,7 @@ using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Domain.Constants;
 using SocietyLedger.Domain.Entities;
 using SocietyLedger.Domain.Exceptions;
+using SocietyLedger.Infrastructure.Persistence.Contexts;
 using SocietyLedger.Infrastructure.Services;
 using SocietyLedger.Infrastructure.Services.Common;
 using Xunit;
@@ -22,49 +24,45 @@ public class BillingServiceTests
     // Helpers
     // ──────────────────────────────────────────────────────────────────────────
 
-    private const long UserId    = 1L;
+    private const long UserId = 1L;
     private const long SocietyId = 10L;
 
     private static BillingService Build(
-        Mock<IBillRepository>?              billRepo        = null,
-        Mock<IFlatRepository>?              flatRepo        = null,
-        Mock<ISocietyRepository>?           societyRepo     = null,
+        Mock<IBillRepository>? billRepo = null,
+        Mock<IFlatRepository>? flatRepo = null,
+        Mock<ISocietyRepository>? societyRepo = null,
         Mock<IMaintenanceConfigRepository>? maintConfigRepo = null,
-        Mock<IUserContext>?                 userContext     = null,
-        Mock<IDashboardService>?            dashboardService = null,
-        Mock<IDapperService>?               dapper          = null)
+        Mock<IUserContext>? userContext = null,
+        Mock<IDashboardService>? dashboardService = null,
+        Mock<IDapperService>? dapper = null)
     {
-        billRepo         ??= new Mock<IBillRepository>();
-        flatRepo         ??= new Mock<IFlatRepository>();
-        societyRepo      ??= new Mock<ISocietyRepository>();
-        maintConfigRepo  ??= new Mock<IMaintenanceConfigRepository>();
-        userContext       ??= new Mock<IUserContext>();
+        billRepo ??= new Mock<IBillRepository>();
+        flatRepo ??= new Mock<IFlatRepository>();
+        societyRepo ??= new Mock<ISocietyRepository>();
+        maintConfigRepo ??= new Mock<IMaintenanceConfigRepository>();
+        userContext ??= new Mock<IUserContext>();
         dashboardService ??= new Mock<IDashboardService>();
-        dapper           ??= new Mock<IDapperService>();
+        dapper ??= new Mock<IDapperService>();
 
-        return new BillingService(
-            billRepo.Object,
-            flatRepo.Object,
-            societyRepo.Object,
-            maintConfigRepo.Object,
-            userContext.Object,
-            Mock.Of<ILogger<BillingService>>(),
-            dashboardService.Object,
-            dapper.Object);
+        var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+
+        return new BillingService(db, userContext.Object, Mock.Of<ILogger<BillingService>>());
     }
 
     private static Flat MakeFlat(long flatId, decimal maintenance = 1500m) => new()
     {
-        Id              = flatId,
-        PublicId        = Guid.NewGuid(),
-        SocietyId       = SocietyId,
+        Id = flatId,
+        PublicId = Guid.NewGuid(),
+        SocietyId = SocietyId,
         SocietyPublicId = Guid.NewGuid(),
-        FlatNo          = $"F{flatId:D3}",
-        OwnerName       = "Owner",
+        FlatNo = $"F{flatId:D3}",
+        OwnerName = "Owner",
         MaintenanceAmount = maintenance,
-        StatusName      = string.Empty,
-        CreatedAt       = DateTime.UtcNow,
-        UpdatedAt       = DateTime.UtcNow
+        StatusName = string.Empty,
+        CreatedAt = DateTime.UtcNow,
+        UpdatedAt = DateTime.UtcNow
     };
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -75,13 +73,13 @@ public class BillingServiceTests
     public async Task GenerateBillsAsync_ValidPeriod_ReturnsBillsCreatedCount()
     {
         // Arrange
-        var period      = DateTime.UtcNow.ToString("yyyy-MM");
-        var billRepo    = new Mock<IBillRepository>();
-        var flatRepo    = new Mock<IFlatRepository>();
+        var period = DateTime.UtcNow.ToString("yyyy-MM");
+        var billRepo = new Mock<IBillRepository>();
+        var flatRepo = new Mock<IFlatRepository>();
         var societyRepo = new Mock<ISocietyRepository>();
-        var maintRepo   = new Mock<IMaintenanceConfigRepository>();
-        var userCtx     = new Mock<IUserContext>();
-        var dashboard   = new Mock<IDashboardService>();
+        var maintRepo = new Mock<IMaintenanceConfigRepository>();
+        var userCtx = new Mock<IUserContext>();
+        var dashboard = new Mock<IDashboardService>();
 
         var (user, _) = (new User { Id = UserId }, SocietyId);
         userCtx.Setup(x => x.GetUserContextAsync(UserId)).ReturnsAsync((new User { Id = UserId }, SocietyId));
@@ -113,12 +111,12 @@ public class BillingServiceTests
     public async Task GenerateBillsAsync_FlatWithZeroMaintenance_UsesDefaultChargeAndAddsWarning()
     {
         // Arrange — one flat has maintenance=0 so default charge applies
-        var period      = DateTime.UtcNow.ToString("yyyy-MM");
-        var billRepo    = new Mock<IBillRepository>();
-        var flatRepo    = new Mock<IFlatRepository>();
+        var period = DateTime.UtcNow.ToString("yyyy-MM");
+        var billRepo = new Mock<IBillRepository>();
+        var flatRepo = new Mock<IFlatRepository>();
         var societyRepo = new Mock<ISocietyRepository>();
-        var maintRepo   = new Mock<IMaintenanceConfigRepository>();
-        var userCtx     = new Mock<IUserContext>();
+        var maintRepo = new Mock<IMaintenanceConfigRepository>();
+        var userCtx = new Mock<IUserContext>();
 
         userCtx.Setup(x => x.GetUserContextAsync(UserId)).ReturnsAsync((new User { Id = UserId }, SocietyId));
         billRepo.Setup(x => x.ExistsForPeriodAsync(SocietyId, period)).ReturnsAsync(false);
@@ -143,12 +141,12 @@ public class BillingServiceTests
     [Fact]
     public async Task GenerateBillsAsync_FlatWithNonZeroMaintenance_NoWarnings()
     {
-        var period      = DateTime.UtcNow.ToString("yyyy-MM");
-        var billRepo    = new Mock<IBillRepository>();
-        var flatRepo    = new Mock<IFlatRepository>();
+        var period = DateTime.UtcNow.ToString("yyyy-MM");
+        var billRepo = new Mock<IBillRepository>();
+        var flatRepo = new Mock<IFlatRepository>();
         var societyRepo = new Mock<ISocietyRepository>();
-        var maintRepo   = new Mock<IMaintenanceConfigRepository>();
-        var userCtx     = new Mock<IUserContext>();
+        var maintRepo = new Mock<IMaintenanceConfigRepository>();
+        var userCtx = new Mock<IUserContext>();
 
         userCtx.Setup(x => x.GetUserContextAsync(UserId)).ReturnsAsync((new User { Id = UserId }, SocietyId));
         billRepo.Setup(x => x.ExistsForPeriodAsync(SocietyId, period)).ReturnsAsync(false);
@@ -175,9 +173,9 @@ public class BillingServiceTests
     public async Task GenerateBillsAsync_PeriodAlreadyExists_ThrowsConflictException()
     {
         // Arrange — bills for this period were already generated
-        var period   = "2026-05";
+        var period = "2026-05";
         var billRepo = new Mock<IBillRepository>();
-        var userCtx  = new Mock<IUserContext>();
+        var userCtx = new Mock<IUserContext>();
 
         userCtx.Setup(x => x.GetUserContextAsync(UserId)).ReturnsAsync((new User { Id = UserId }, SocietyId));
         billRepo.Setup(x => x.ExistsForPeriodAsync(SocietyId, period)).ReturnsAsync(true);
@@ -199,8 +197,8 @@ public class BillingServiceTests
     {
         // Arrange — period is 2 months ahead, which exceeds the 1-month limit
         var futurePeriod = DateTime.UtcNow.AddMonths(2).ToString("yyyy-MM");
-        var billRepo     = new Mock<IBillRepository>();
-        var userCtx      = new Mock<IUserContext>();
+        var billRepo = new Mock<IBillRepository>();
+        var userCtx = new Mock<IUserContext>();
 
         userCtx.Setup(x => x.GetUserContextAsync(UserId)).ReturnsAsync((new User { Id = UserId }, SocietyId));
         billRepo.Setup(x => x.ExistsForPeriodAsync(SocietyId, futurePeriod)).ReturnsAsync(false);
@@ -217,10 +215,10 @@ public class BillingServiceTests
     public async Task GenerateBillsAsync_PeriodBeforeOnboarding_ThrowsValidationException()
     {
         // Arrange — period is before the society's onboarding date
-        var period       = "2023-01";
-        var billRepo     = new Mock<IBillRepository>();
-        var societyRepo  = new Mock<ISocietyRepository>();
-        var userCtx      = new Mock<IUserContext>();
+        var period = "2023-01";
+        var billRepo = new Mock<IBillRepository>();
+        var societyRepo = new Mock<ISocietyRepository>();
+        var userCtx = new Mock<IUserContext>();
 
         userCtx.Setup(x => x.GetUserContextAsync(UserId)).ReturnsAsync((new User { Id = UserId }, SocietyId));
         billRepo.Setup(x => x.ExistsForPeriodAsync(SocietyId, period)).ReturnsAsync(false);
@@ -242,12 +240,12 @@ public class BillingServiceTests
     public async Task GenerateBillsAsync_NoActiveFlatsSociety_ThrowsNotFoundException()
     {
         // Arrange
-        var period      = DateTime.UtcNow.ToString("yyyy-MM");
-        var billRepo    = new Mock<IBillRepository>();
-        var flatRepo    = new Mock<IFlatRepository>();
+        var period = DateTime.UtcNow.ToString("yyyy-MM");
+        var billRepo = new Mock<IBillRepository>();
+        var flatRepo = new Mock<IFlatRepository>();
         var societyRepo = new Mock<ISocietyRepository>();
-        var maintRepo   = new Mock<IMaintenanceConfigRepository>();
-        var userCtx     = new Mock<IUserContext>();
+        var maintRepo = new Mock<IMaintenanceConfigRepository>();
+        var userCtx = new Mock<IUserContext>();
 
         userCtx.Setup(x => x.GetUserContextAsync(UserId)).ReturnsAsync((new User { Id = UserId }, SocietyId));
         billRepo.Setup(x => x.ExistsForPeriodAsync(SocietyId, period)).ReturnsAsync(false);
@@ -273,7 +271,7 @@ public class BillingServiceTests
     {
         // Arrange
         var billRepo = new Mock<IBillRepository>();
-        var userCtx  = new Mock<IUserContext>();
+        var userCtx = new Mock<IUserContext>();
         var currentMonth = DateTime.UtcNow.ToString("yyyy-MM");
 
         userCtx.Setup(x => x.GetSocietyIdAsync(UserId)).ReturnsAsync(SocietyId);
@@ -293,8 +291,8 @@ public class BillingServiceTests
     [Fact]
     public async Task GetBillingStatusAsync_NoBillsGenerated_ReturnsGeneratedFalse()
     {
-        var billRepo     = new Mock<IBillRepository>();
-        var userCtx      = new Mock<IUserContext>();
+        var billRepo = new Mock<IBillRepository>();
+        var userCtx = new Mock<IUserContext>();
         var currentMonth = DateTime.UtcNow.ToString("yyyy-MM");
 
         userCtx.Setup(x => x.GetSocietyIdAsync(UserId)).ReturnsAsync(SocietyId);
@@ -316,10 +314,10 @@ public class BillingServiceTests
     public async Task GenerateMonthlyBillsAsync_NoEligibleSocieties_ReturnsSuccessWithMessage()
     {
         // Arrange — all societies have an onboarding date after the billing period
-        var billRepo    = new Mock<IBillRepository>();
+        var billRepo = new Mock<IBillRepository>();
         var societyRepo = new Mock<ISocietyRepository>();
-        var maintRepo   = new Mock<IMaintenanceConfigRepository>();
-        var flatRepo    = new Mock<IFlatRepository>();
+        var maintRepo = new Mock<IMaintenanceConfigRepository>();
+        var flatRepo = new Mock<IFlatRepository>();
 
         // Billing month = 2024-01; society onboarded on 2024-02 → ineligible
         var billingMonth = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -342,12 +340,12 @@ public class BillingServiceTests
     {
         // Arrange
         var billingMonth = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
-        var period       = "2026-05";
+        var period = "2026-05";
 
-        var billRepo    = new Mock<IBillRepository>();
+        var billRepo = new Mock<IBillRepository>();
         var societyRepo = new Mock<ISocietyRepository>();
-        var maintRepo   = new Mock<IMaintenanceConfigRepository>();
-        var flatRepo    = new Mock<IFlatRepository>();
+        var maintRepo = new Mock<IMaintenanceConfigRepository>();
+        var flatRepo = new Mock<IFlatRepository>();
 
         societyRepo.Setup(x => x.GetAllActiveOnboardingDatesAsync())
                    .ReturnsAsync(new Dictionary<long, DateOnly> { [SocietyId] = new DateOnly(2025, 1, 1) });
@@ -387,12 +385,12 @@ public class BillingServiceTests
     {
         // Arrange — flat 1 already has a bill for this period
         var billingMonth = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
-        var period       = "2026-05";
+        var period = "2026-05";
 
-        var billRepo    = new Mock<IBillRepository>();
+        var billRepo = new Mock<IBillRepository>();
         var societyRepo = new Mock<ISocietyRepository>();
-        var maintRepo   = new Mock<IMaintenanceConfigRepository>();
-        var flatRepo    = new Mock<IFlatRepository>();
+        var maintRepo = new Mock<IMaintenanceConfigRepository>();
+        var flatRepo = new Mock<IFlatRepository>();
 
         societyRepo.Setup(x => x.GetAllActiveOnboardingDatesAsync())
                    .ReturnsAsync(new Dictionary<long, DateOnly> { [SocietyId] = new DateOnly(2025, 1, 1) });
@@ -425,12 +423,12 @@ public class BillingServiceTests
     public async Task GenerateBillsAsync_FlatWithCustomMaintenance_UsesFlatAmountNotDefault()
     {
         // Arrange
-        var period      = DateTime.UtcNow.ToString("yyyy-MM");
-        var billRepo    = new Mock<IBillRepository>();
-        var flatRepo    = new Mock<IFlatRepository>();
+        var period = DateTime.UtcNow.ToString("yyyy-MM");
+        var billRepo = new Mock<IBillRepository>();
+        var flatRepo = new Mock<IFlatRepository>();
         var societyRepo = new Mock<ISocietyRepository>();
-        var maintRepo   = new Mock<IMaintenanceConfigRepository>();
-        var userCtx     = new Mock<IUserContext>();
+        var maintRepo = new Mock<IMaintenanceConfigRepository>();
+        var userCtx = new Mock<IUserContext>();
 
         userCtx.Setup(x => x.GetUserContextAsync(UserId)).ReturnsAsync((new User { Id = UserId }, SocietyId));
         billRepo.Setup(x => x.ExistsForPeriodAsync(SocietyId, period)).ReturnsAsync(false);

@@ -158,7 +158,7 @@ builder.Services.AddRateLimiter(options =>
         var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                      ?? context.Connection.RemoteIpAddress?.ToString()
                      ?? "anonymous";
-        
+
         return RateLimitPartition.GetFixedWindowLimiter(
             partitionKey: userId,
             factory: _ => new FixedWindowRateLimiterOptions
@@ -391,7 +391,8 @@ app.MapGroup(ApiRoutes.NOTIFICATIONS)
    .MapNotificationRoutes(RouteGroupNames.NOTIFICATION, versionSet);
 
 // Dashboard endpoints
-app.MapDashboardEndpoints();
+app.MapGroup(ApiRoutes.DASHBOARD)
+   .MapDashboardRoutes(RouteGroupNames.DASHBOARD, versionSet);
 
 // -----------------------------------------------
 // SaaS Admin module routes

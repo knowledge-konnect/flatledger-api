@@ -2,7 +2,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
-using Resend;
 using SocietyLedger.Api.Filters;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
@@ -28,7 +27,7 @@ namespace SocietyLedger.Api.Extensions
 
             // Add application-level services (use cases)
             services.AddScoped<IAuthService, AuthService>();
-            services.AddScoped<IEmailService, EmailService>();
+            services.AddHttpClient<IEmailService, EmailService>();
             services.AddScoped<IEmailGatewayService, EmailGatewayService>();
             services.AddScoped<IFlatService, FlatService>();
             services.AddScoped<IUserService, UserService>();
@@ -73,14 +72,6 @@ namespace SocietyLedger.Api.Extensions
             // Configure EmailSettings — bound once from the "Email" section in appsettings.json.
             // All services that inject IOptions<EmailSettings> receive the same configured instance.
             services.Configure<EmailSettings>(configuration.GetSection("Email"));
-
-            // Configure HttpClient for Resend
-            services.AddHttpClient("Resend", client =>
-            {
-                client.BaseAddress = new Uri("https://api.resend.com/emails");
-                client.DefaultRequestHeaders.Add("Authorization", $"Bearer {configuration["Email:ResendApiKey"]}");
-                client.DefaultRequestHeaders.Add("Accept", "application/json");
-            });
 
             var connectionString = configuration.GetConnectionString("DefaultConnection");
             var dataSource = new NpgsqlDataSourceBuilder(connectionString)
@@ -137,12 +128,6 @@ namespace SocietyLedger.Api.Extensions
             services.AddSingleton<ViewerForbiddenFilter>();
 
             services.Configure<JwtSettings>(configuration.GetSection("JwtSettings"));
-
-            // Resend email client
-            services.AddResend(options =>
-            {
-                options.ApiToken = configuration["Email:ResendApiKey"] ?? string.Empty;
-            });
 
             return services;
         }

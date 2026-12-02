@@ -19,6 +19,7 @@ namespace SocietyLedger.Domain.Entities
         public DateTime? CancelledAt { get; set; }
         public DateTime? CreatedAt { get; set; }
         public DateTime? UpdatedAt { get; set; }
+        public long SocietyId { get; set; }
 
         // Navigation properties
         public Plan? Plan { get; set; }
@@ -34,6 +35,12 @@ namespace SocietyLedger.Domain.Entities
         public decimal MonthlyAmount { get; set; }
         public string Currency { get; set; } = null!;
         public bool? IsActive { get; set; }
+        public int MaxFlats { get; set; }
+        public string? PlanGroup { get; set; }
+        public int? DiscountPercentage { get; set; }
+        public int DisplayOrder { get; set; }
+        public bool IsPopular { get; set; }
+        public string? Description { get; set; }
         public DateTime? CreatedAt { get; set; }
         public int DurationMonths { get; set; }
     }
@@ -75,6 +82,7 @@ namespace SocietyLedger.Domain.Entities
     {
         public Guid Id { get; set; }
         public long UserId { get; set; }
+        public long SocietyId { get; set; }
         public Guid? SubscriptionId { get; set; }
         public string EventType { get; set; } = null!;
         public string? OldStatus { get; set; }

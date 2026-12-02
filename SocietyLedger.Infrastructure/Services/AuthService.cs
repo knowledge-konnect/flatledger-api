@@ -1,4 +1,6 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SocietyLedger.Application.DTOs;
 using SocietyLedger.Application.DTOs.Auth;
@@ -11,6 +13,7 @@ using SocietyLedger.Infrastructure.Persistence.Contexts;
 using SocietyLedger.Infrastructure.Persistence.Entities;
 using SocietyLedger.Infrastructure.Persistence.Repositories;
 using SocietyLedger.Shared;
+using System.Security.Cryptography;
 
 namespace SocietyLedger.Infrastructure.Services
 {
@@ -24,6 +27,8 @@ namespace SocietyLedger.Infrastructure.Services
         private readonly PasswordHasher _hasher;
         private readonly ILogger<AuthService> _logger;
         private readonly AppDbContext _db;
+        private readonly IEmailService? _emailService;
+        private readonly IRefreshTokenRepository? _refreshRepo;
 
         public AuthService(
             IUserRepository userRepo,
@@ -34,15 +39,35 @@ namespace SocietyLedger.Infrastructure.Services
             PasswordHasher hasher,
             ILogger<AuthService> logger,
             AppDbContext db)
+            : this(userRepo, roleRepo, societyRepo, tokenService, subscriptionService,
+                   null, hasher, logger, db, null, null, null)
+        {
+        }
+
+        public AuthService(
+            IUserRepository userRepo,
+            IRoleRepository roleRepo,
+            ISocietyRepository societyRepo,
+            ITokenService tokenService,
+            ISubscriptionService subscriptionService,
+            IEmailService? emailService,
+            PasswordHasher hasher,
+            ILogger<AuthService> logger,
+            AppDbContext db,
+            IRefreshTokenRepository? refreshRepo,
+            IConfiguration? configuration,
+            IHostEnvironment? environment)
         {
             _userRepo = userRepo;
             _roleRepo = roleRepo;
             _societyRepo = societyRepo;
             _tokenService = tokenService;
             _subscriptionService = subscriptionService;
+            _emailService = emailService;
             _hasher = hasher;
             _logger = logger;
             _db = db;
+            _refreshRepo = refreshRepo;
         }
 
         /// <summary>
@@ -59,7 +84,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (user == null)
                 throw new AuthenticationException("Invalid credentials.");
 
-            if (!_hasher.Verify(user.PasswordHash, request.Password))
+            if (string.IsNullOrWhiteSpace(user.PasswordHash) || !_hasher.Verify(user.PasswordHash, request.Password))
                 throw new AuthenticationException("Invalid credentials.");
 
             if (!user.IsActive)
@@ -337,7 +362,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (!user.IsActive)
                 throw new ConflictException("User account is inactive.");
 
-            if (!_hasher.Verify(user.PasswordHash, request.CurrentPassword))
+            if (string.IsNullOrWhiteSpace(user.PasswordHash) || !_hasher.Verify(user.PasswordHash, request.CurrentPassword))
                 throw new ValidationException(
                     ErrorMessages.VALIDATION_FAILED,
                     new Dictionary<string, string[]>
@@ -359,6 +384,71 @@ namespace SocietyLedger.Infrastructure.Services
             {
                 Message = "Password changed successfully.",
                 ForcePasswordChange = false
+            };
+        }
+
+        /// <summary>
+        /// Initiates the password reset process for a user by generating a password reset token and sending it via email.
+        /// </summary>
+        public async Task<ForgotPasswordResponse> RequestPasswordResetAsync(ForgotPasswordRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+
+            var user = await _userRepo.GetByEmailAsync(request.Email);
+            if (user != null && user.IsActive)
+            {
+                var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+                var tokenHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
+
+                await _userRepo.SetPasswordResetTokenAsync(user.Id, tokenHash, DateTime.UtcNow.AddHours(1));
+
+                if (_emailService != null)
+                {
+                    var resetLink = $"/reset-password?token={token}";
+                    await _emailService.SendPasswordResetEmailAsync(
+                        user.Email ?? string.Empty, user.Name, resetLink, false, CancellationToken.None);
+                }
+            }
+
+            return new ForgotPasswordResponse
+            {
+                Message = "If an account exists for that email, password reset instructions have been sent."
+            };
+        }
+
+        /// <summary>
+        /// Resets the password using a reset token from the repository.
+        /// </summary>
+        public async Task<PasswordResetResponse> ResetPasswordWithTokenAsync(ResetPasswordRequest request, string ipAddress)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+
+            if (!string.Equals(request.NewPassword, request.ConfirmPassword, StringComparison.Ordinal))
+                throw new ValidationException("New password and confirmation password do not match.");
+
+            var tokenHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request.Token))).ToLowerInvariant();
+            var user = await _userRepo.GetByPasswordResetTokenHashAsync(tokenHash);
+
+            if (user == null)
+                throw new ValidationException("The password reset token is invalid or has already been used.");
+
+            if (user.PasswordResetExpiresAt <= DateTime.UtcNow)
+                throw new ValidationException("The password reset token has expired.");
+
+            await _userRepo.SetPasswordAndClearResetTokenAsync(user.Id, _hasher.Hash(request.NewPassword));
+
+            var tokenClaims = new TokenClaims(
+                user.Id, user.PublicId, user.Email ?? string.Empty, user.Name,
+                user.SocietyPublicId, user.RoleId,
+                user.Role?.Code ?? string.Empty, user.Role?.DisplayName ?? string.Empty);
+            var accessToken = _tokenService.GenerateAccessToken(tokenClaims, out var expiresAt);
+
+            return new PasswordResetResponse
+            {
+                Ok = true,
+                Message = "Password reset successfully.",
+                AccessToken = accessToken,
+                AccessTokenExpiresAt = expiresAt
             };
         }
     }

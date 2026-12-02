@@ -82,5 +82,51 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
 
             return efSubscriptions.Select(s => s.ToDomain());
         }
+
+        public async Task<Subscription?> GetBySocietyIdAsync(long societyId)
+        {
+            var efSubscription = await _db.subscriptions
+                .Include(s => s.plan)
+                .AsNoTracking()
+                .Where(s => s.society_id == societyId)
+                .OrderByDescending(s => s.created_at)
+                .FirstOrDefaultAsync();
+
+            return efSubscription?.ToDomain();
+        }
+
+        public async Task BulkUpdateAsync(IEnumerable<Subscription> subscriptions)
+        {
+            foreach (var subscription in subscriptions)
+            {
+                var efSubscription = subscription.ToEntity();
+                efSubscription.society_id = await _db.users
+                    .Where(u => u.id == subscription.UserId)
+                    .Select(u => u.society_id)
+                    .SingleAsync();
+                efSubscription.updated_at = DateTime.UtcNow;
+                _db.subscriptions.Update(efSubscription);
+            }
+            await _db.SaveChangesAsync();
+        }
+
+        public async Task<IEnumerable<SubscriptionExpiryInfo>> GetActiveSubscriptionsExpiringSoonAsync(DateTime fromDate, DateTime toDate)
+        {
+            var rows = await _db.subscriptions
+                .Include(s => s.plan)
+                .Include(s => s.user).ThenInclude(u => u.society)
+                .Where(s => s.status == SubscriptionStatusCodes.Active
+                         && s.current_period_end >= fromDate
+                         && s.current_period_end < toDate)
+                .AsNoTracking()
+                .ToListAsync();
+
+            return rows.Select(s => new SubscriptionExpiryInfo(
+                s.id, s.user_id, s.society_id,
+                s.user.email ?? string.Empty,
+                s.user.society?.name ?? s.society.name,
+                s.plan.name,
+                s.current_period_end ?? DateTime.MinValue));
+        }
     }
 }

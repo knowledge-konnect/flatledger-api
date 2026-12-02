@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using SocietyLedger.Application.DTOs.Subscription;
 using SocietyLedger.Application.Interfaces.Repositories;
@@ -5,6 +6,7 @@ using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
 using SocietyLedger.Domain.Entities;
 using SocietyLedger.Domain.Exceptions;
+using SocietyLedger.Infrastructure.Persistence.Contexts;
 using SocietyLedger.Infrastructure.Persistence.Entities;
 
 namespace SocietyLedger.Infrastructure.Services
@@ -15,19 +17,28 @@ namespace SocietyLedger.Infrastructure.Services
         private readonly IPlanRepository _planRepo;
         private readonly IInvoiceRepository _invoiceRepo;
         private readonly ISubscriptionEventRepository _eventRepo;
+        private readonly ISocietyRepository _societyRepo;
         private readonly ILogger<SubscriptionService> _logger;
+        private readonly IMemoryCache _cache;
+        private readonly AppDbContext _dbContext;
 
         public SubscriptionService(
             ISubscriptionRepository subscriptionRepo,
             IPlanRepository planRepo,
             IInvoiceRepository invoiceRepo,
             ISubscriptionEventRepository eventRepo,
+            ISocietyRepository societyRepo,
+            AppDbContext dbContext,
+            IMemoryCache cache,
             ILogger<SubscriptionService> logger)
         {
             _subscriptionRepo = subscriptionRepo;
             _planRepo = planRepo;
             _invoiceRepo = invoiceRepo;
             _eventRepo = eventRepo;
+            _societyRepo = societyRepo;
+            _dbContext = dbContext;
+            _cache = cache;
             _logger = logger;
         }
 
@@ -156,7 +167,9 @@ namespace SocietyLedger.Infrastructure.Services
                 Amount = amount,
                 TotalAmount = amount,
                 Currency = plan.Currency,
-                Status = request.PaymentMethod.ToLower() == PaymentModeCodes.Razorpay ? InvoiceStatusCodes.Pending : InvoiceStatusCodes.Paid,
+                Status = string.Equals(request.PaymentMethod, PaymentModeCodes.Razorpay, StringComparison.OrdinalIgnoreCase)
+                    ? InvoiceStatusCodes.Pending
+                    : InvoiceStatusCodes.Paid,
                 DueDate = DateOnly.FromDateTime(now.AddMonths(plan.DurationMonths)),
                 PaymentMethod = request.PaymentMethod,
                 PaymentReference = request.PaymentReference,
@@ -186,7 +199,9 @@ namespace SocietyLedger.Infrastructure.Services
                 Status = invoice.Status,
                 Amount = amount,
                 InvoiceNumber = invoice.InvoiceNumber,
-                PaymentUrl = request.PaymentMethod.ToLower() == PaymentModeCodes.Razorpay ? "https://api.razorpay.com/v1/payment_links" : null // Placeholder
+                PaymentUrl = string.Equals(request.PaymentMethod, PaymentModeCodes.Razorpay, StringComparison.OrdinalIgnoreCase)
+                    ? "https://api.razorpay.com/v1/payment_links"
+                    : null // Placeholder
             };
         }
 
@@ -281,6 +296,66 @@ namespace SocietyLedger.Infrastructure.Services
             });
 
             _logger.LogInformation("Created trial subscription for user {UserId}", userId);
+        }
+
+        public async Task<(bool valid, string? message)> ValidateSubscriptionAsync(long userId)
+        {
+            var societyId = await _societyRepo.GetSocietyIdByUserIdAsync(userId);
+            if (!societyId.HasValue)
+                return (false, "Society not found.");
+
+            var subscription = await _subscriptionRepo.GetBySocietyIdAsync(societyId.Value);
+            if (subscription == null)
+                return (false, "No active subscription found.");
+
+            var now = DateTime.UtcNow;
+            if (subscription.Status == SubscriptionStatusCodes.Active)
+            {
+                if (!subscription.CurrentPeriodEnd.HasValue || subscription.CurrentPeriodEnd.Value >= now)
+                    return (true, null);
+
+                subscription.Status = SubscriptionStatusCodes.Expired;
+                subscription.UpdatedAt = now;
+                await _subscriptionRepo.UpdateAsync(subscription);
+                return (false, "Subscription has expired.");
+            }
+
+            if (subscription.Status == SubscriptionStatusCodes.Trial)
+            {
+                if (subscription.TrialEnd.HasValue && subscription.TrialEnd.Value >= now)
+                    return (true, null);
+
+                return (false, "Trial subscription has expired.");
+            }
+
+            if (subscription.Status == SubscriptionStatusCodes.Cancelled
+                && subscription.CurrentPeriodEnd.HasValue
+                && subscription.CurrentPeriodEnd.Value >= now)
+                return (true, null);
+
+            return (false, "Subscription is not active.");
+        }
+
+        public async Task<(bool allowed, string? message)> CanAddFlatsAsync(long userId, int countToAdd)
+        {
+            var (valid, message) = await ValidateSubscriptionAsync(userId);
+            if (!valid)
+                return (false, message);
+
+            var societyId = await _societyRepo.GetSocietyIdByUserIdAsync(userId);
+            if (!societyId.HasValue)
+                return (false, "Society not found.");
+
+            var subscription = await _subscriptionRepo.GetBySocietyIdAsync(societyId.Value);
+            var maxFlats = subscription?.Plan?.MaxFlats;
+            if (!maxFlats.HasValue)
+                return (true, null);
+
+            var currentCount = await _societyRepo.CountActiveFlatsBySocietyAsync(societyId.Value);
+            if (currentCount + countToAdd > maxFlats.Value)
+                return (false, $"This plan supports up to {maxFlats.Value} flats.");
+
+            return (true, null);
         }
     }
 }

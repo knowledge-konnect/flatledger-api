@@ -32,12 +32,9 @@ public class MaintenancePaymentServiceTests
         return new MaintenancePaymentService(
             Mock.Of<IMaintenancePaymentRepository>(),
             Mock.Of<IPaymentModeRepository>(),
-            Mock.Of<ISocietyRepository>(),
             userContext.Object,
             new AppDbContext(opts),
-            dapper.Object,
-            Mock.Of<IDashboardService>(),
-            Mock.Of<ILogger<MaintenancePaymentService>>());
+            dapper.Object);
     }
 
     [Fact]
@@ -93,11 +90,10 @@ public class MaintenancePaymentServiceTests
 
         foreach (var category in new[]
                  {
-                     "moving_charges",
+                     "lift_usage_charges",
                      "parking_income",
                      "bank_interest",
-                     "other_income",
-                     "lift_usage_charges"
+                     "other_income"
                  })
         {
             var request = new CreateMaintenancePaymentRequest(

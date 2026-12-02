@@ -14,6 +14,8 @@ namespace SocietyLedger.Infrastructure.Services
             DateTime? startDate = null,
             DateTime? endDate = null,
             CancellationToken cancellationToken = default);
+
+        void InvalidateDashboardCache(long societyId);
     }
 
     public class DashboardService : IDashboardService
@@ -56,5 +58,9 @@ namespace SocietyLedger.Infrastructure.Services
             }
         }
 
+        public void InvalidateDashboardCache(long societyId)
+        {
+            // Dashboard is currently query-backed and has no cache to invalidate.
+        }
     }
 }

@@ -15,6 +15,11 @@ namespace SocietyLedger.Application.Mappings
             Currency = plan.Currency,
             IsActive = plan.IsActive,
             MaxFlats = plan.MaxFlats,
+            PlanGroup = plan.PlanGroup,
+            DiscountPercentage = plan.DiscountPercentage,
+            DisplayOrder = plan.DisplayOrder,
+            IsPopular = plan.IsPopular,
+            Description = plan.Description,
             DurationMonths = plan.DurationMonths,
             CreatedAt = plan.CreatedAt
         };
@@ -28,6 +33,11 @@ namespace SocietyLedger.Application.Mappings
             Currency = plan.Currency,
             IsActive = plan.IsActive,
             MaxFlats = plan.MaxFlats,
+            PlanGroup = plan.PlanGroup,
+            DiscountPercentage = plan.DiscountPercentage,
+            DisplayOrder = plan.DisplayOrder,
+            IsPopular = plan.IsPopular,
+            Description = plan.Description,
             DurationMonths = plan.DurationMonths,
             CreatedAt = plan.CreatedAt
         };

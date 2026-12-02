@@ -2,6 +2,7 @@ using ClosedXML.Excel;
 using FluentAssertions;
 using SocietyLedger.Application.DTOs.Reports;
 using SocietyLedger.Infrastructure.Services;
+using Xunit;
 
 namespace SocietyLedger.Tests.Services;
 

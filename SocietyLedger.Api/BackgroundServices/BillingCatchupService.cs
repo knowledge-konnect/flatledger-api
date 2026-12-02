@@ -72,7 +72,7 @@ namespace SocietyLedger.Api.BackgroundServices
             {
                 using var scope = _serviceProvider.CreateScope();
                 var societyRepo = scope.ServiceProvider.GetRequiredService<ISocietyRepository>();
-                var billRepo    = scope.ServiceProvider.GetRequiredService<IBillRepository>();
+                var billRepo = scope.ServiceProvider.GetRequiredService<IBillRepository>();
 
                 onboardingDates = await societyRepo.GetAllActiveOnboardingDatesAsync();
 
@@ -161,7 +161,7 @@ namespace SocietyLedger.Api.BackgroundServices
 
                     // GenerateMonthlyBillsAsync is already idempotent — it skips flats that
                     // already have a bill, so societies that were billed correctly are unaffected.
-                    var result = await billingService.GenerateMonthlyBillsAsync(billingMonth, source: "catchup-startup");
+                    var result = await billingService.GenerateMonthlyBillsAsync(billingMonth);
 
                     stopwatch.Stop();
 

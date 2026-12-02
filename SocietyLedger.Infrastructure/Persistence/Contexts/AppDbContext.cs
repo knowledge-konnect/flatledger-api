@@ -42,9 +42,13 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<counter> counters { get; set; }
 
+    public virtual DbSet<contact_request> contact_requests { get; set; }
+
     public virtual DbSet<expense> expenses { get; set; }
 
     public virtual DbSet<expense_category> expense_categories { get; set; }
+
+    public virtual DbSet<email_notification_log> email_notification_logs { get; set; }
 
     public virtual DbSet<flat> flats { get; set; }
 
@@ -107,6 +111,8 @@ public partial class AppDbContext : DbContext
     public virtual DbSet<subscription_event> subscription_events { get; set; }
 
     public virtual DbSet<user> users { get; set; }
+
+    public virtual DbSet<password_reset_token> password_reset_tokens { get; set; }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     { }
@@ -644,6 +650,7 @@ public partial class AppDbContext : DbContext
             entity.HasKey(e => e.id).HasName("subscriptions_pkey");
 
             entity.Property(e => e.id).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(e => e.society_id).HasColumnName("society_id");
             entity.Property(e => e.created_at).HasDefaultValueSql("now()");
             entity.Property(e => e.currency).HasDefaultValueSql("'INR'::character varying");
             entity.Property(e => e.status).HasDefaultValueSql("'trial'::character varying");
@@ -655,9 +662,11 @@ public partial class AppDbContext : DbContext
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("subscriptions_plan_id_fkey");
 
-            entity.HasOne(d => d.user).WithMany(p => p.subscriptions).HasConstraintName("subscriptions_user_id_fkey");
-            entity.HasOne<society>().WithMany().HasForeignKey(e => e.society_id)
+            entity.HasOne(d => d.society).WithMany(p => p.subscriptions)
+                .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("subscriptions_society_id_fkey");
+
+            entity.HasOne(d => d.user).WithMany(p => p.subscriptions).HasConstraintName("subscriptions_user_id_fkey");
         });
 
         modelBuilder.Entity<subscription_event>(entity =>
@@ -665,6 +674,7 @@ public partial class AppDbContext : DbContext
             entity.HasKey(e => e.id).HasName("subscription_events_pkey");
 
             entity.Property(e => e.id).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(e => e.society_id).HasColumnName("society_id");
             entity.Property(e => e.created_at).HasDefaultValueSql("now()");
 
             entity.HasOne(d => d.subscription).WithMany(p => p.subscription_events)
@@ -672,8 +682,6 @@ public partial class AppDbContext : DbContext
                 .HasConstraintName("subscription_events_subscription_id_fkey");
 
             entity.HasOne(d => d.user).WithMany(p => p.subscription_events).HasConstraintName("subscription_events_user_id_fkey");
-            entity.HasOne<society>().WithMany().HasForeignKey(e => e.society_id)
-                .HasConstraintName("subscription_events_society_id_fkey");
         });
 
         modelBuilder.Entity<user>(entity =>
