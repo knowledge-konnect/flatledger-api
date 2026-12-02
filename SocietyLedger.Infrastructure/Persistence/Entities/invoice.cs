@@ -10,7 +10,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Entities;
 [Index("invoice_number", Name = "idx_invoices_invoice_number")]
 [Index("status", Name = "idx_invoices_status")]
 [Index("user_id", Name = "idx_invoices_user_id")]
-[Index("invoice_number", Name = "invoices_invoice_number_key", IsUnique = true)]
+[Index("user_id", "invoice_number", Name = "invoices_user_invoice_number_key", IsUnique = true)]
 public partial class invoice
 {
     [Key]
@@ -61,6 +61,8 @@ public partial class invoice
 
     public DateTime? updated_at { get; set; }
 
+    public long society_id { get; set; }
+
     [ForeignKey("subscription_id")]
     [InverseProperty("invoices")]
     public virtual subscription? subscription { get; set; }
@@ -68,4 +70,8 @@ public partial class invoice
     [ForeignKey("user_id")]
     [InverseProperty("invoices")]
     public virtual user user { get; set; } = null!;
+
+    [ForeignKey("society_id")]
+    [InverseProperty("invoices")]
+    public virtual society society { get; set; } = null!;
 }

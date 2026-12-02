@@ -15,6 +15,11 @@ public partial class plan
     [StringLength(100)]
     public string name { get; set; } = null!;
 
+    /// <summary>Total price charged per billing cycle (e.g. ₹2999/year for an annual plan).</summary>
+    [Precision(10, 2)]
+    public decimal price { get; set; }
+
+    /// <summary>Per-month display amount (e.g. ₹249/month) shown on pricing cards. Not used for billing.</summary>
     [Precision(10, 2)]
     public decimal price { get; set; }
 
@@ -28,8 +33,24 @@ public partial class plan
 
     public DateTime? created_at { get; set; }
 
+    public DateTime? updated_at { get; set; }
+
     public int duration_months { get; set; }
+
+    public int max_flats { get; set; }
+
+    [StringLength(50)]
+    public string? plan_group { get; set; }
+
+    public int? discount_percentage { get; set; }
+
+    public int display_order { get; set; }
+
+    public bool is_popular { get; set; }
+
+    public string? description { get; set; }
 
     [InverseProperty("plan")]
     public virtual ICollection<subscription> subscriptions { get; set; } = new List<subscription>();
 }
+#pragma warning restore CS8981

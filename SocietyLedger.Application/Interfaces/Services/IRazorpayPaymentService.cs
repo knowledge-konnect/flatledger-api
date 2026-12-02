@@ -8,6 +8,7 @@ namespace SocietyLedger.Application.Interfaces.Services
         Task<CreateOrderResponse> CreateOrderAsync(long userId, Guid planId);
         Task<VerifyPaymentResponse> VerifyPaymentAsync(VerifyPaymentRequest request);
         /// <summary>Processes a Razorpay webhook event after verifying the HMAC-SHA256 signature.</summary>
-        Task ProcessWebhookAsync(string rawBody, string signature, WebhookPayload payload);
+        Task<WebhookProcessResult> ProcessWebhookAsync(string rawBody, string signature, WebhookPayload payload);
+        Task<RefundResponse> InitiateRefundAsync(RefundRequest request);
     }
 }

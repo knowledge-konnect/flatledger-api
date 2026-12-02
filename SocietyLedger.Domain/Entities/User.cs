@@ -11,16 +11,21 @@
         public Guid PublicId { get; set; }
         public long SocietyId { get; set; }
         public Guid SocietyPublicId { get; set; }
-        public string SocietyName { get; set; }
+        public string SocietyName { get; set; } = null!;
         public string Name { get; set; } = null!;
 
         public string? Email { get; set; }
         public string? Username { get; set; }
         public string? Mobile { get; set; }
         public short RoleId { get; set; }    
-        public Role Role { get; set; }       
+        public Role Role { get; set; } = null!;
         /// <summary>BCrypt hash of the user's password. Never returned in API responses.</summary>
         public string? PasswordHash { get; set; }
+
+        /// <summary>Password reset token hash (SHA256 hashed for security). Cleared after use.</summary>
+        public string? PasswordResetTokenHash { get; set; }
+        /// <summary>Expiry time for the password reset token. Single-use: cleared after reset.</summary>
+        public DateTime? PasswordResetExpiresAt { get; set; }
 
         public bool IsActive { get; set; } = true;
         /// <summary>When true, the user must change their password on next login.</summary>

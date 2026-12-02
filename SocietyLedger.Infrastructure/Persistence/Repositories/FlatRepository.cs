@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using SocietyLedger.Application.DTOs.Dashboard;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Domain.Entities;
 using SocietyLedger.Infrastructure.Persistence.Contexts;
@@ -33,7 +34,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         {
             var efFlat = await _db.flats
                 .ForSociety(societyId)
-                .Include(f => f.society)
+                .Include(f => f.status)
                 .AsNoTracking()
                 .FirstOrDefaultAsync(f => f.public_id == publicId);
 
@@ -50,7 +51,6 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
 
             var efFlat = await _db.flats
                 .ForSociety(societyId)
-                .Include(f => f.society)
                 .AsNoTracking()
                 .FirstOrDefaultAsync(f => f.flat_no == flatNo);
 
@@ -86,7 +86,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             var efFlat = await _db.flats
                 .ForSociety(societyId)
                 .FirstOrDefaultAsync(f => f.public_id == flat.PublicId);
-            
+
             if (efFlat == null)
                 throw new InvalidOperationException($"Flat with PublicId {flat.PublicId} not found in society {societyId}.");
 
@@ -94,6 +94,9 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             efFlat.owner_name = flat.OwnerName;
             efFlat.contact_mobile = flat.ContactMobile;
             efFlat.contact_email = flat.ContactEmail;
+            efFlat.tenant_name = flat.TenantName;
+            efFlat.tenant_mobile = flat.TenantMobile;
+            efFlat.tenant_email = flat.TenantEmail;
             efFlat.maintenance_amount = flat.MaintenanceAmount;
             efFlat.status_id = flat.StatusId;
             efFlat.updated_at = flat.UpdatedAt;
@@ -111,6 +114,44 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 efFlat.deleted_at = DateTime.UtcNow;
                 efFlat.updated_at = DateTime.UtcNow;
             }
+        }
+
+        /// <summary>
+        /// Batch adds multiple flats in a single database operation wrapped in an explicit transaction.
+        /// If any row fails (e.g. unique constraint violation), the entire batch is rolled back.
+        /// Returns the created flats with generated IDs and PublicIds.
+        /// </summary>
+        public async Task<IEnumerable<Flat>> BulkAddAsync(IEnumerable<Flat> flats)
+        {
+            if (flats == null || !flats.Any())
+                return Enumerable.Empty<Flat>();
+
+            var entities = flats.Select(f => f.ToEntity()).ToList();
+
+            await using var tx = await _db.Database.BeginTransactionAsync();
+            try
+            {
+                await _db.flats.AddRangeAsync(entities);
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
+
+            // Copy generated IDs back to domain models
+            var result = new List<Flat>(entities.Count);
+            foreach (var entity in entities)
+            {
+                var flat = entity.ToDomain();
+                flat.Id = entity.id;
+                flat.PublicId = entity.public_id;
+                result.Add(flat);
+            }
+
+            return result;
         }
 
         public async Task SaveChangesAsync()
@@ -162,6 +203,35 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 .FirstOrDefaultAsync(f => f.contact_mobile == mobile && !f.is_deleted);
 
             return efFlat?.ToDomain();
+        }
+
+        public async Task<FlatSummaryDto> GetFlatSummaryAsync(long societyId, CancellationToken cancellationToken = default)
+        {
+            return await _db.flats
+                .Where(f => f.society_id == societyId && !f.is_deleted)
+                .Include(f => f.status)
+                .GroupBy(_ => 1)
+                .Select(g => new FlatSummaryDto
+                {
+                    Total = g.Count(),
+                    Occupied = g.Count(f => f.status != null && f.status.code == Domain.Constants.FlatStatusCodes.OwnerOccupied),
+                    Vacant = g.Count(f => f.status != null && f.status.code == Domain.Constants.FlatStatusCodes.Vacant),
+                    Rented = g.Count(f => f.status != null && f.status.code == Domain.Constants.FlatStatusCodes.TenantOccupied),
+                    ZeroAmountCount = g.Count(f => f.maintenance_amount == 0)
+                })
+                .FirstOrDefaultAsync(cancellationToken) ?? new FlatSummaryDto();
+        }
+
+        public async Task<IReadOnlyList<FlatBillingInfo>> GetActiveFlatsBySocietyIdsAsync(IReadOnlyCollection<long> societyIds)
+        {
+            if (societyIds.Count == 0)
+                return Array.Empty<FlatBillingInfo>();
+
+            return await _db.flats
+                .AsNoTracking()
+                .Where(f => societyIds.Contains(f.society_id) && !f.is_deleted)
+                .Select(f => new FlatBillingInfo(f.society_id, f.id, f.maintenance_amount))
+                .ToListAsync();
         }
     }
 }

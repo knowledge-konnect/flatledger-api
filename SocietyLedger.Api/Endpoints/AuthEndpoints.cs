@@ -34,15 +34,9 @@ namespace SocietyLedger.Api.Endpoints
             DateTime expiresAt,
             IWebHostEnvironment env)
         {
-            ctx.Response.Cookies.Append(RefreshTokenCookieName, refreshToken, new CookieOptions
-            {
-                HttpOnly = true,
-                // For cross-origin support, SameSite=None and Secure must be true
-                Secure   = true,
-                SameSite = SameSiteMode.None,
-                Path     = RefreshTokenCookiePath,
-                Expires  = new DateTimeOffset(DateTime.SpecifyKind(expiresAt, DateTimeKind.Utc))
-            });
+            var options = SocietyLedger.Api.Utilities.CookieHelper.GetRefreshTokenCookieOptions(env);
+            options.Expires = new DateTimeOffset(DateTime.SpecifyKind(expiresAt, DateTimeKind.Utc));
+            ctx.Response.Cookies.Append(RefreshTokenCookieName, refreshToken, options);
         }
 
         /// <summary>
@@ -52,15 +46,10 @@ namespace SocietyLedger.Api.Endpoints
         /// </summary>
         private static void ClearRefreshTokenCookie(HttpContext ctx, IWebHostEnvironment env)
         {
-            ctx.Response.Cookies.Append(RefreshTokenCookieName, string.Empty, new CookieOptions
-            {
-                HttpOnly = true,
-                Secure   = true,
-                SameSite = SameSiteMode.None,
-                Path     = RefreshTokenCookiePath,
-                Expires  = DateTimeOffset.UnixEpoch,
-                MaxAge   = TimeSpan.Zero
-            });
+            var options = SocietyLedger.Api.Utilities.CookieHelper.GetRefreshTokenCookieOptions(env);
+            options.Expires = DateTimeOffset.UnixEpoch;
+            options.MaxAge = TimeSpan.Zero;
+            ctx.Response.Cookies.Append(RefreshTokenCookieName, string.Empty, options);
         }
 
         /// <summary>
@@ -81,9 +70,9 @@ namespace SocietyLedger.Api.Endpoints
                 {
                     var ip = ctx.GetClientIp();
                     var res = await authService.RegisterAsync(request, ip);
-                    // Deliver refresh token as httpOnly cookie; [JsonIgnore] keeps it out of the body.
+                    // Deliver the refresh token as an httpOnly cookie; [JsonIgnore] keeps it out of the response body.
                     SetRefreshTokenCookie(ctx, res.RefreshToken, res.RefreshTokenExpiresAt, env);
-                    return Results.Ok(ApiResponse<RegisterResponse>.Success(res, "Account created successfully"));
+                    return Results.Created("/auth/user", ApiResponse<RegisterResponse>.Success(res, "Account created successfully"));
                 })
             .AddEndpointFilter<FluentValidationFilter<RegisterRequest>>()
             .RequireRateLimiting("AuthPolicy")
@@ -91,7 +80,7 @@ namespace SocietyLedger.Api.Endpoints
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
             .WithName("Register")
-            .Produces<ApiResponse<RegisterResponse>>(200)
+            .Produces<ApiResponse<RegisterResponse>>(201)
             .Produces<ErrorResponse>(400)
             .Produces<ErrorResponse>(409)
             .Produces<ErrorResponse>(500);
@@ -145,7 +134,8 @@ namespace SocietyLedger.Api.Endpoints
                         return Results.Json(errorResponse, statusCode: 401);
                     }
 
-                    // Log the hash (safe) so operators can correlate with DB rows.
+                    // Log the token hash (never the raw value) so operators can correlate
+                    // refresh attempts with rows in the token store.
                     try
                     {
                         var hashed = tokenService.HashToken(refreshToken);
@@ -212,6 +202,51 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(404)
             .Produces<ErrorResponse>(500);
 
+            // Forgot Password
+            app.MapPost("/forgot-password",
+                [AllowAnonymous]
+            [SwaggerOperation(
+                    Summary = "Request password reset",
+                    Description = "Sends a reset link when an active account exists for the provided email. Always returns a generic message."
+                )]
+            async ([FromBody] ForgotPasswordRequest request, IAuthService authService) =>
+                {
+                    var res = await authService.RequestPasswordResetAsync(request);
+                    return Results.Ok(ApiResponse<ForgotPasswordResponse>.Success(res, res.Message));
+                })
+            .AddEndpointFilter<FluentValidationFilter<ForgotPasswordRequest>>()
+            .RequireRateLimiting("AuthPolicy")
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("ForgotPassword")
+            .Produces<ApiResponse<ForgotPasswordResponse>>(200)
+            .Produces<ErrorResponse>(400)
+            .Produces<ErrorResponse>(500);
+
+            // Reset Password (token)
+            app.MapPost("/reset-password",
+                [AllowAnonymous]
+            [SwaggerOperation(
+                    Summary = "Reset password with token",
+                    Description = "Validates the reset token and sets a new password."
+                )]
+            async ([FromBody] ResetPasswordRequest request, IAuthService authService, HttpContext ctx) =>
+                {
+                    var ip = ctx.GetClientIp();
+                    var res = await authService.ResetPasswordWithTokenAsync(request, ip);
+                    return Results.Ok(ApiResponse<PasswordResetResponse>.Success(res, res.Message));
+                })
+            .AddEndpointFilter<FluentValidationFilter<ResetPasswordRequest>>()
+            .RequireRateLimiting("AuthPolicy")
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("ResetPassword")
+            .Produces<ApiResponse<PasswordResetResponse>>(200)
+            .Produces<ErrorResponse>(400)
+            .Produces<ErrorResponse>(500);
+
             // Change Password
             app.MapPost("/change-password",
                 [Authorize]
@@ -247,11 +282,11 @@ namespace SocietyLedger.Api.Endpoints
             // Update own profile (self-service)
             app.MapPatch("/profile",
                 [Authorize]
-                [SwaggerOperation(
+            [SwaggerOperation(
                     Summary = "Update own profile",
                     Description = "Allows an authenticated user to update their own mobile number. Email and role changes are not permitted."
                 )]
-                async ([FromBody] UpdateProfileRequest request, IUserService userService, HttpContext ctx) =>
+            async ([FromBody] UpdateProfileRequest request, IUserService userService, HttpContext ctx) =>
                 {
                     var userId = ctx.GetAuthenticatedUserId();
                     if (userId == 0)
@@ -285,18 +320,18 @@ namespace SocietyLedger.Api.Endpoints
         var userId = ctx.GetAuthenticatedUserId();
         if (userId == 0)
         {
-            var errorResponse = ErrorResponse.Create("UNAUTHORIZED", "User not authenticated", ctx.TraceIdentifier);
+            var errorResponse = ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, ErrorMessages.UNAUTHORIZED, ctx.TraceIdentifier);
             return Results.Json(errorResponse, statusCode: 401);
         }
 
         var user = await userService.GetUserByIdAsync(userId);
         if (user == null)
         {
-            var errorResponse = ErrorResponse.Create("USER_NOT_FOUND", "User not found", ctx.TraceIdentifier);
+            var errorResponse = ErrorResponse.Create(ErrorCodes.RESOURCE_NOT_FOUND, ErrorMessages.RESOURCE_NOT_FOUND, ctx.TraceIdentifier);
             return Results.Json(errorResponse, statusCode: 404);
         }
 
-        return Results.Ok(ApiResponse<UserResponseDto>.Success(user));
+        return Results.Ok(ApiResponse<UserResponseDto>.Success(user, "User profile retrieved successfully"));
     })
     .RequireAuthorization()
     .WithTags(groupName)

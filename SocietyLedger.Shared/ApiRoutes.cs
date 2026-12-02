@@ -10,12 +10,12 @@ namespace SocietyLedger.Shared
     {
         public const string AUTH = "/api/auth";
         public const string USERS = "/api/users";
+        public const string DASHBOARD = "/api/dashboard";
         public const string SOCIETIES = "/api/societies";
         public const string NOTIFICATIONS = "/api/notifications";
         public const string FLATS = "/api/flats";
         public const string BILLING = "/api/billing";
         public const string EXPENSES = "/api/expenses";
-        public const string MEMBERS = "/api/members";
         public const string SUBSCRIPTIONS = "/api/subscriptions";
         public const string INVOICES = "/api/invoices";
         public const string PLANS = "/api/plans";
@@ -36,5 +36,7 @@ namespace SocietyLedger.Shared
         public const string ADMIN_BILLS = "/api/admin/bills";
         public const string ADMIN_INVOICES = "/api/admin/invoices";
         public const string ADMIN_SETTINGS = "/api/admin/settings";
+
+        public const string CONTACT = "/api/contact";
     }
 }
