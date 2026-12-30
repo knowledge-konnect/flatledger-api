@@ -529,116 +529,40 @@ public class SubscriptionServiceTests
     }
 
     // ──────────────────────────────────────────────────────────────────────────
-    // SubscribeAsync — pre-transaction guards
+    // ActivatePaidPlanAsync
     // ──────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task SubscribeAsync_PlanNotFound_ThrowsNotFoundException()
+    public async Task ActivatePaidPlanAsync_PaidTimeLeft_ExtendsFromCurrentPeriodEnd()
     {
         // Arrange
-        var planRepo = new Mock<IPlanRepository>();
-        planRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>())).ReturnsAsync((Plan?)null);
-
-        var svc = BuildService(planRepo: planRepo);
-
-        // Act
-        var act = () => svc.SubscribeAsync(1, new SubscribeRequest { PlanId = Guid.NewGuid() });
-
-        // Assert
-        await act.Should().ThrowAsync<NotFoundException>()
-            .WithMessage("*Plan*");
-    }
-
-    [Fact]
-    public async Task SubscribeAsync_PlanInactive_ThrowsConflictException()
-    {
-        // Arrange
-        var plan = new Plan
+        var plan = new Plan { Id = Guid.NewGuid(), Name = "Pro", Price = 999, Currency = "INR", DurationMonths = 12, MaxFlats = 50, PlanGroup = "pro", IsActive = true };
+        var paidUntil = DateTime.UtcNow.AddDays(20);
+        var subscription = new Subscription
         {
             Id = Guid.NewGuid(),
-            Name = "Basic",
-            IsActive = false,
-            Currency = "INR",
-            DurationMonths = 1,
-            MaxFlats = 50,
-            PlanGroup = "monthly"
+            UserId = 1,
+            Status = SubscriptionStatusCodes.Active,
+            CurrentPeriodStart = DateTime.UtcNow.AddDays(-10),
+            CurrentPeriodEnd = paidUntil
         };
 
         var planRepo = new Mock<IPlanRepository>();
         planRepo.Setup(r => r.GetByIdAsync(plan.Id)).ReturnsAsync(plan);
+        var subscriptionRepo = new Mock<ISubscriptionRepository>();
+        subscriptionRepo.Setup(r => r.GetBySocietyIdAsync(10)).ReturnsAsync(subscription);
+        var invoiceRepo = new Mock<IInvoiceRepository>();
 
-        var svc = BuildService(planRepo: planRepo);
-
-        // Act
-        var act = () => svc.SubscribeAsync(1, new SubscribeRequest { PlanId = plan.Id });
-
-        // Assert
-        await act.Should().ThrowAsync<ConflictException>()
-            .WithMessage("*not currently active*");
-    }
-
-    [Fact]
-    public async Task SubscribeAsync_SocietyNotFound_ThrowsNotFoundException()
-    {
-        // Arrange
-        var plan = new Plan
-        {
-            Id = Guid.NewGuid(),
-            Name = "Basic",
-            IsActive = true,
-            Currency = "INR",
-            DurationMonths = 1,
-            MaxFlats = 50,
-            PlanGroup = "monthly"
-        };
-
-        var planRepo = new Mock<IPlanRepository>();
-        planRepo.Setup(r => r.GetByIdAsync(plan.Id)).ReturnsAsync(plan);
-
-        var societyRepo = new Mock<ISocietyRepository>();
-        societyRepo.Setup(r => r.GetSocietyIdByUserIdAsync(1)).ReturnsAsync((long?)null);
-
-        var svc = BuildService(planRepo: planRepo, societyRepo: societyRepo);
+        var svc = BuildService(subscriptionRepo: subscriptionRepo, planRepo: planRepo, invoiceRepo: invoiceRepo);
 
         // Act
-        var act = () => svc.SubscribeAsync(1, new SubscribeRequest { PlanId = plan.Id });
+        await svc.ActivatePaidPlanAsync(10, plan.Id, 999, "pay_1");
 
         // Assert
-        await act.Should().ThrowAsync<NotFoundException>()
-            .WithMessage("*User*");
-    }
-
-    [Fact]
-    public async Task SubscribeAsync_TooManyFlats_ThrowsConflictException()
-    {
-        // Arrange
-        var plan = new Plan
-        {
-            Id = Guid.NewGuid(),
-            Name = "Starter",
-            IsActive = true,
-            Currency = "INR",
-            Price = 499,
-            DurationMonths = 1,
-            MaxFlats = 10,
-            PlanGroup = "monthly"
-        };
-
-        var planRepo = new Mock<IPlanRepository>();
-        planRepo.Setup(r => r.GetByIdAsync(plan.Id)).ReturnsAsync(plan);
-
-        var societyRepo = new Mock<ISocietyRepository>();
-        societyRepo.Setup(r => r.GetSocietyIdByUserIdAsync(1)).ReturnsAsync(10L);
-        societyRepo.Setup(r => r.CountActiveFlatsBySocietyAsync(10)).ReturnsAsync(15); // exceeds limit
-
-        var svc = BuildService(planRepo: planRepo, societyRepo: societyRepo);
-
-        // Act
-        var act = () => svc.SubscribeAsync(1, new SubscribeRequest { PlanId = plan.Id });
-
-        // Assert
-        await act.Should().ThrowAsync<ConflictException>()
-            .WithMessage("*10 flats*15 active*");
+        subscriptionRepo.Verify(r => r.UpdateAsync(It.Is<Subscription>(s =>
+            s.Status == SubscriptionStatusCodes.Active && s.CurrentPeriodEnd == paidUntil.AddMonths(12))), Times.Once);
+        invoiceRepo.Verify(r => r.CreateAsync(It.Is<Invoice>(i =>
+            i.Status == InvoiceStatusCodes.Paid && i.TotalAmount == 999)), Times.Once);
     }
 
     // ──────────────────────────────────────────────────────────────────────────

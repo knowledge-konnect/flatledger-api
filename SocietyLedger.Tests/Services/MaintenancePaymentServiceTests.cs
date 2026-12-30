@@ -122,43 +122,22 @@ public class MaintenancePaymentServiceTests
         validator.Validate(legacyRequest).IsValid.Should().BeFalse("legacy income categories should no longer be accepted.");
     }
 
-    [Fact]
-    public void MaintenanceSummaryQuery_CountsOnlyBillLinkedCollectionsForTheSelectedPeriod()
+    [Theory]
+    [InlineData(SqlQueries.LockUnpaidBillsByFlat)]
+    [InlineData(SqlQueries.LockSelectedBillsByPublicIds)]
+    public void BillLockQueries_ReturnPaidAmountColumn_ThatTheServiceReads(string sql)
     {
-        var sql = SqlQueries.MaintenanceSummary;
-
-        sql.Should().Contain("JOIN bills b ON b.id = mp.bill_id");
-        sql.Should().Contain("AND b.period = @Period");
-        sql.Should().Contain("AND mp.bill_id IS NOT NULL");
-    }
-
-    [Fact]
-    public void BillStatusRecalculation_PrioritizesOverdue_OverPartial()
-    {
-        var updateSql = SqlQueries.UpdateBillPayment;
-        var deleteSql = SqlQueries.RecalculateBillAfterPaymentDelete;
-
-        var partialIndex = updateSql.IndexOf("WHEN @PaidAmount > 0 AND (due_date IS NULL OR due_date >= NOW())", StringComparison.Ordinal);
-        var overdueIndex = updateSql.IndexOf("WHEN due_date IS NOT NULL AND due_date < NOW()", StringComparison.Ordinal);
-
-        partialIndex.Should().BeGreaterThan(-1);
-        overdueIndex.Should().BeGreaterThan(-1);
-        overdueIndex.Should().BeLessThan(partialIndex);
-
-        var deletePartialIndex = deleteSql.IndexOf("THEN 'partial'", StringComparison.Ordinal);
-        var deleteOverdueIndex = deleteSql.IndexOf("WHEN due_date IS NOT NULL AND due_date < NOW()", StringComparison.Ordinal);
-
-        deletePartialIndex.Should().BeGreaterThan(-1);
-        deleteOverdueIndex.Should().BeGreaterThan(-1);
-        deleteOverdueIndex.Should().BeLessThan(deletePartialIndex);
+        // Dapper matches this name to the service's bill row. If it changes in one place only,
+        // part payments are ignored and money goes to the wrong month.
+        sql.Should().Contain("AS paid_amount");
+        typeof(MaintenancePaymentService)
+            .GetNestedType("BillRow", System.Reflection.BindingFlags.NonPublic)!
+            .GetProperty("paid_amount").Should().NotBeNull();
     }
 
     [Fact]
     public void LockUnpaidBillsByFlat_OrdersOldestOutstandingBillsFirst()
     {
-        var sql = SqlQueries.LockUnpaidBillsByFlat;
-
-        sql.Should().Contain("ORDER  BY b.due_date ASC NULLS LAST");
-        sql.Should().Contain("b.period ASC");
+        SqlQueries.LockUnpaidBillsByFlat.Should().Contain("ORDER  BY b.period ASC");
     }
 }

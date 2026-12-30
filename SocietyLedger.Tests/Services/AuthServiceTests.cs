@@ -235,7 +235,7 @@ public class AuthServiceTests
             .Returns(Task.CompletedTask);
         emailService.Setup(x => x.SendPasswordResetEmailAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .ReturnsAsync(true);
 
         var service = Build(userRepo, emailService: emailService);
         var result = await service.RequestPasswordResetAsync(new ForgotPasswordRequest { Email = user.Email! });
