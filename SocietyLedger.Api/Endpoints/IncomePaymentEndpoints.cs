@@ -58,14 +58,14 @@ public static class IncomePaymentEndpoints
                            mp.reversed_by,
                            mp.reversal_reason
                     FROM maintenance_payments mp
-                    JOIN flats f ON f.id = mp.flat_id
+                    LEFT JOIN flats f ON f.id = mp.flat_id
                     LEFT JOIN payment_modes pm ON pm.id = mp.payment_mode_id
                     WHERE mp.society_id = @SocietyId
                       AND mp.is_deleted = false
                       AND mp.reversed_at IS NULL
                       AND LOWER(mp.category::text) <> 'maintenance'
-                      AND (@PeriodStart IS NULL OR (mp.payment_date >= @PeriodStart AND mp.payment_date < @PeriodEnd))
-                      AND (@Category IS NULL OR LOWER(mp.category::text) = LOWER(@Category))
+                      AND (@PeriodStart::timestamp IS NULL OR (mp.payment_date >= @PeriodStart::timestamp AND mp.payment_date < @PeriodEnd::timestamp))
+                      AND (@Category::text IS NULL OR LOWER(mp.category::text) = LOWER(@Category::text))
                     ORDER BY mp.payment_date DESC, mp.id DESC
                     OFFSET @Offset LIMIT @PageSize
                     """, new
@@ -113,9 +113,9 @@ public static class IncomePaymentEndpoints
     {
         public Guid public_id { get; init; }
         public Guid receipt_id { get; init; }
-        public long flat_id { get; init; }
-        public Guid flat_public_id { get; init; }
-        public string flat_no { get; init; } = string.Empty;
+        public long? flat_id { get; init; }
+        public Guid? flat_public_id { get; init; }
+        public string? flat_no { get; init; }
         public decimal amount { get; init; }
         public DateTime payment_date { get; init; }
         public string category { get; init; } = string.Empty;

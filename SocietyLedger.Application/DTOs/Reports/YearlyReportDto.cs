@@ -52,6 +52,9 @@ namespace SocietyLedger.Application.DTOs.Reports
 
         [JsonProperty("closing_balance")]
         public decimal ClosingBalance { get; set; }
+
+        /// <summary>All money that came in. "Total collected" is only what was paid towards this year's bills.</summary>
+        public decimal CashReceived => ClosingBalance - OpeningBalance + TotalExpenses;
     }
 
     public class MonthSummaryDto

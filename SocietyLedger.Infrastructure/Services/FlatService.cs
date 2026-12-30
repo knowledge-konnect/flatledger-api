@@ -1,4 +1,5 @@
-﻿using SocietyLedger.Application.DTOs.Flat;
+using SocietyLedger.Application.DTOs.Billing;
+using SocietyLedger.Application.DTOs.Flat;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
@@ -79,22 +80,6 @@ namespace SocietyLedger.Infrastructure.Services
             if (existingFlat != null)
                 throw new DuplicateException("flat", "flat number");
 
-            // Check for duplicate email in the same society
-            if (!string.IsNullOrWhiteSpace(dto.ContactEmail))
-            {
-                var existingEmail = await _repo.GetByEmailAndSocietyAsync(dto.ContactEmail, societyId);
-                if (existingEmail != null)
-                    throw new DuplicateException("flat", "email");
-            }
-
-            // Check for duplicate mobile in the same society
-            if (!string.IsNullOrWhiteSpace(dto.ContactMobile))
-            {
-                var existingMobile = await _repo.GetByMobileAndSocietyAsync(dto.ContactMobile, societyId);
-                if (existingMobile != null)
-                    throw new DuplicateException("flat", "mobile number");
-            }
-
             // Get status by code if provided, otherwise use default
             short? statusId = null;
             if (!string.IsNullOrEmpty(dto.StatusCode))
@@ -115,6 +100,9 @@ namespace SocietyLedger.Infrastructure.Services
                 OwnerName = dto.OwnerName,
                 ContactMobile = dto.ContactMobile,
                 ContactEmail = dto.ContactEmail,
+                TenantName = dto.TenantName,
+                TenantMobile = dto.TenantMobile,
+                TenantEmail = dto.TenantEmail,
                 MaintenanceAmount = dto.MaintenanceAmount ?? 0m,
                 StatusId = statusId,
                 CreatedAt = now,
@@ -163,22 +151,6 @@ namespace SocietyLedger.Infrastructure.Services
                     throw new DuplicateException("flat", "flat number");
             }
 
-            // Check for duplicate email if changing
-            if (!string.IsNullOrWhiteSpace(dto.ContactEmail) && dto.ContactEmail != existing.ContactEmail)
-            {
-                var conflictingEmail = await _repo.GetByEmailAndSocietyAsync(dto.ContactEmail, existing.SocietyId);
-                if (conflictingEmail != null && conflictingEmail.PublicId != existing.PublicId)
-                    throw new DuplicateException("flat", "email");
-            }
-
-            // Check for duplicate mobile if changing
-            if (!string.IsNullOrWhiteSpace(dto.ContactMobile) && dto.ContactMobile != existing.ContactMobile)
-            {
-                var conflictingMobile = await _repo.GetByMobileAndSocietyAsync(dto.ContactMobile, existing.SocietyId);
-                if (conflictingMobile != null && conflictingMobile.PublicId != existing.PublicId)
-                    throw new DuplicateException("flat", "mobile number");
-            }
-
             // Get status by code if provided
             short? statusId = existing.StatusId;
             if (dto.StatusCode != null)
@@ -207,6 +179,9 @@ namespace SocietyLedger.Infrastructure.Services
             existing.OwnerName = dto.OwnerName ?? existing.OwnerName;
             existing.ContactMobile = dto.ContactMobile ?? existing.ContactMobile;
             existing.ContactEmail = dto.ContactEmail ?? existing.ContactEmail;
+            existing.TenantName = dto.TenantName ?? existing.TenantName;
+            existing.TenantMobile = dto.TenantMobile ?? existing.TenantMobile;
+            existing.TenantEmail = dto.TenantEmail ?? existing.TenantEmail;
             existing.MaintenanceAmount = dto.MaintenanceAmount ?? existing.MaintenanceAmount;
             existing.StatusId = statusId;
             existing.UpdatedAt = DateTime.UtcNow;
@@ -230,21 +205,12 @@ namespace SocietyLedger.Infrastructure.Services
             if (existing == null)
                 throw new NotFoundException("Flat", publicId.ToString());
 
-            // #3 — Block deletion when the flat has outstanding unpaid bills.
-            var unpaidBills = await _db.bills
-                .Where(b => b.flat_id == existing.Id
-                         && !b.is_deleted
-                         && b.status_code != BillStatusCodes.Paid
-                         && b.status_code != BillStatusCodes.Cancelled)
-                .Select(b => new { b.amount, b.paid_amount })
-                .ToListAsync();
-
-            if (unpaidBills.Any())
-            {
-                var totalOutstanding = unpaidBills.Sum(b => b.amount - b.paid_amount);
-                throw new ConflictException(
-                    $"Cannot delete flat '{existing.FlatNo}' — it has {unpaidBills.Count} unpaid bill(s) totaling \u20b9{totalOutstanding:N2}. Settle all dues before deleting.");
-            }
+            // A flat that owes money, or has paid ahead, must be settled first.
+            var (_, _, balance) = await GetFlatDuesAsync(existing.Id);
+            if (balance != 0)
+                throw new ConflictException(balance > 0
+                    ? $"Cannot delete flat '{existing.FlatNo}' — it still owes \u20b9{balance:N2}. Settle all dues before deleting."
+                    : $"Cannot delete flat '{existing.FlatNo}' — it has paid \u20b9{-balance:N2} in advance. Return the advance before deleting.");
 
             await _repo.DeleteByPublicIdAsync(publicId, societyId);
             await _repo.SaveChangesAsync();
@@ -289,7 +255,8 @@ namespace SocietyLedger.Infrastructure.Services
                          && !a.is_deleted);
 
             var paymentsQuery = _db.maintenance_payments.AsNoTracking()
-                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null);
+                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null
+                         && p.category == "maintenance"); // parking and other income is not towards dues
 
             if (startDateUtc.HasValue)
                 adjustmentsQuery = adjustmentsQuery.Where(a => a.created_at >= startDateUtc.Value);
@@ -328,7 +295,8 @@ namespace SocietyLedger.Infrastructure.Services
                     .SumAsync(a => (decimal?)a.amount) ?? 0;
 
                 var paymentsBefore = await _db.maintenance_payments.AsNoTracking()
-                    .Where(p => p.flat_id == flatId && p.payment_date < startDateUtc.Value && !p.is_deleted && p.reversed_at == null)
+                    .Where(p => p.flat_id == flatId && p.payment_date < startDateUtc.Value && !p.is_deleted && p.reversed_at == null
+                             && p.category == "maintenance")
                     .SumAsync(p => (decimal?)p.amount) ?? 0;
 
                 var billsBefore = await _db.bills.AsNoTracking()
@@ -444,6 +412,8 @@ namespace SocietyLedger.Infrastructure.Services
                 entry.Balance = runningBalance;
             }
 
+            var dues = await GetFlatDuesAsync(flatId);
+
             _logger.LogInformation("Flat ledger retrieved for flat {PublicId}", publicId);
 
             return new FlatLedgerResponse
@@ -456,15 +426,34 @@ namespace SocietyLedger.Infrastructure.Services
                 Entries = ledgerEntries,
                 Bills = ledgerBills,
                 OpeningBalances = openingBalances,
-                TotalOutstanding = ledgerBills.Sum(b => b.BalanceAmount),
-                TotalAdvance = await _db.maintenance_payments
-                    .Where(p => p.flat_id == flatId
-                             && !p.is_deleted
-                             && p.reversed_at == null
-                             && p.bill_id == null
-                             && p.adjustment_id == null)
-                    .SumAsync(p => (decimal?)p.amount) ?? 0m
+                TotalOutstanding = Math.Max(dues.Balance, 0m),
+                TotalAdvance = Math.Max(-dues.Balance, 0m)
             };
+        }
+
+        /// <summary>
+        /// What a flat owes: old dues + unpaid bills − unused advance (same rule as SqlQueries.MemberDues).
+        /// A negative balance means the flat is in credit.
+        /// </summary>
+        private async Task<(decimal Opening, decimal Bills, decimal Balance)> GetFlatDuesAsync(long flatId)
+        {
+            var opening = await _db.adjustments
+                .Where(a => a.flat_id == flatId && a.entry_type == EntryTypeCodes.OpeningBalance && !a.is_deleted)
+                .SumAsync(a => (decimal?)a.remaining_amount) ?? 0m;
+
+            var billed = await _db.bills
+                .Where(b => b.flat_id == flatId && !b.is_deleted && b.status_code != BillStatusCodes.Cancelled)
+                .SumAsync(b => (decimal?)b.amount) ?? 0m;
+
+            var payments = await _db.maintenance_payments
+                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null
+                         && p.category == "maintenance" && p.adjustment_id == null)
+                .Select(p => new { p.amount, IsAdvance = p.bill_id == null })
+                .ToListAsync();
+
+            var bills = billed - payments.Where(p => !p.IsAdvance).Sum(p => p.amount);
+            var advance = payments.Where(p => p.IsAdvance).Sum(p => p.amount);
+            return (opening, bills, opening + bills - advance);
         }
 
         /// <summary>
@@ -482,30 +471,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (flat == null)
                 throw new NotFoundException("Flat", publicId.ToString());
 
-            //  Opening Balance Remaining (NOT original amount)
-            var openingBalanceRemaining = await _db.adjustments
-                .Where(a => a.flat_id == flat.id
-                         && a.entry_type == EntryTypeCodes.OpeningBalance
-                         && !a.is_deleted)
-                .SumAsync(a => (decimal?)a.remaining_amount) ?? 0;
-
-            //  Bill Outstanding
-            var billOutstanding = await _db.bills
-                .Where(b => b.flat_id == flat.id
-                         && !b.is_deleted
-                         && b.status_code != BillStatusCodes.Cancelled)
-                .Select(b => new
-                {
-                    b.amount,
-                    allocated = _db.maintenance_payments
-                        .Where(p => p.bill_id == b.id
-                                 && !p.is_deleted
-                                 && p.reversed_at == null
-                                 && p.adjustment_id == null)
-                        .Sum(p => (decimal?)p.amount) ?? 0m
-                })
-                .ToListAsync();
-            var billOutstandingAmount = billOutstanding.Sum(b => Math.Max(b.amount - b.allocated, 0m));
+            var dues = await GetFlatDuesAsync(flat.id);
 
             // Total Charges (optional for UI)
             var totalCharges = await _db.bills
@@ -523,9 +489,9 @@ namespace SocietyLedger.Infrastructure.Services
 
             return new FlatFinancialSummaryResponse
             {
-                OpeningBalanceRemaining = openingBalanceRemaining,
-                BillOutstanding = billOutstandingAmount,
-                TotalOutstanding = openingBalanceRemaining + billOutstandingAmount,
+                OpeningBalanceRemaining = dues.Opening,
+                BillOutstanding = dues.Bills,
+                TotalOutstanding = dues.Balance,
                 TotalCharges = totalCharges,
                 TotalPayments = totalPayments
             };
@@ -562,7 +528,8 @@ namespace SocietyLedger.Infrastructure.Services
                         throw new DuplicateException("flat", "flat number");
 
                     var create = new CreateFlatDto(item.FlatNo, item.OwnerName, item.ContactMobile,
-                        item.ContactEmail, null, null, null, null, item.StatusCode);
+                        item.ContactEmail,
+                        item.TenantName, item.TenantMobile, item.TenantEmail, null, item.StatusCode);
                     succeeded.Add(await CreateAsync(create, userId));
                 }
                 catch (Exception ex)
@@ -573,7 +540,7 @@ namespace SocietyLedger.Infrastructure.Services
 
             if (!skipBilling && succeeded.Count > 0 && _billingService != null)
             {
-                var period = DateTime.UtcNow.ToString("yyyy-MM");
+                var period = BillingPeriodPolicy.GetCurrentPeriod();
                 await _billingService.GenerateBillsAsync(userId, period);
             }
 

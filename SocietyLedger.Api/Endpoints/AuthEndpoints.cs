@@ -264,7 +264,7 @@ namespace SocietyLedger.Api.Endpoints
                         return Results.Json(errorResponse, statusCode: 401);
                     }
 
-                    var res = await authService.ChangePasswordAsync(userId, request);
+                    var res = await authService.ChangePasswordAsync(userId, request, ctx.Request.Cookies[RefreshTokenCookieName]);
                     Log.Information("Password changed successfully for user {UserId}", userId);
                     return Results.Ok(ApiResponse<ChangePasswordResponse>.Success(res, "Password changed successfully"));
                 })

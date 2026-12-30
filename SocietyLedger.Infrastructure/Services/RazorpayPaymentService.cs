@@ -82,7 +82,9 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new NotFoundException("User", userId.ToString());
 
             var existingPending = await _paymentRepo.GetPendingSubscriptionPaymentBySocietyIdAsync(user.SocietyId);
-            if (existingPending != null && existingPending.CreatedAt >= DateTime.UtcNow - OrderExpiry)
+            if (existingPending != null
+                && ParsePlanIdFromReference(existingPending.Reference) == planId
+                && existingPending.CreatedAt >= DateTime.UtcNow - OrderExpiry)
             {
                 _logger.LogInformation("Reusing existing pending order {OrderId} for user {UserId}", existingPending.RazorpayOrderId, userId);
                 return new CreateOrderResponse
@@ -176,16 +178,7 @@ namespace SocietyLedger.Infrastructure.Services
             }
 
             // Mark as verified — only reached after a valid signature
-            payment.RazorpayPaymentId = request.PaymentId;
-            payment.RazorpaySignature = request.Signature;
-            payment.DatePaid = DateTime.UtcNow;
-            payment.VerifiedAt = DateTime.UtcNow;
-
-            await _paymentRepo.UpdateAsync(payment);
-            await _paymentRepo.SaveChangesAsync();
-
-            // Fix #2: Resolve plan from the payment record, not by position in a list
-            await ActivateSubscriptionAsync(payment, request.PaymentId);
+            await CompletePaymentAsync(payment, request.PaymentId, request.Signature);
 
             _logger.LogInformation("Payment verified and subscription activated for order {OrderId}, paymentId {PaymentId}",
                 request.OrderId, request.PaymentId);
@@ -227,13 +220,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (payment.RazorpayPaymentId != null)
                 return new WebhookProcessResult { Status = WebhookProcessStatus.Duplicate, Message = "Order already processed" };
 
-            payment.RazorpayPaymentId = paymentId;
-            payment.DatePaid = DateTime.UtcNow;
-            payment.VerifiedAt = DateTime.UtcNow;
-
-            await _paymentRepo.UpdateAsync(payment);
-            await _paymentRepo.SaveChangesAsync();
-            await ActivateSubscriptionAsync(payment, paymentId);
+            await CompletePaymentAsync(payment, paymentId, signature: null);
 
             return new WebhookProcessResult { Status = WebhookProcessStatus.Processed, Message = "Webhook processed successfully" };
         }
@@ -266,22 +253,30 @@ namespace SocietyLedger.Infrastructure.Services
             };
         }
 
-        // Shared subscription activation logic — resolves plan from the stored Reference
-        private async Task ActivateSubscriptionAsync(Domain.Entities.Payment payment, string paymentReference)
+        /// <summary>
+        /// Marks the payment as paid and activates the plan in one transaction, so money is never
+        /// recorded without the plan. The lock makes the app's verify call and the Razorpay webhook
+        /// safe to arrive together: only the first one activates.
+        /// </summary>
+        private async Task CompletePaymentAsync(Domain.Entities.Payment payment, string razorpayPaymentId, string? signature)
         {
-            var planId = ParsePlanIdFromReference(payment.Reference);
-            if (planId == null)
-                throw new InvalidOperationException($"Cannot resolve plan from payment reference '{payment.Reference}'");
+            var planId = ParsePlanIdFromReference(payment.Reference)
+                ?? throw new InvalidOperationException($"Cannot resolve plan from payment reference '{payment.Reference}'");
 
-            var plan = await _planService.GetPlanByIdAsync(planId.Value);
-            if (plan == null)
-                throw new NotFoundException("Plan", planId.Value.ToString());
-
-            await _subscriptionService.SubscribeAsync(payment.SocietyId, new Application.DTOs.Subscription.SubscribeRequest
+            await _paymentRepo.ExecuteWithAdvisoryLockAsync(payment.SocietyId, async () =>
             {
-                PlanId = plan.Id,
-                PaymentMethod = "Razorpay",
-                PaymentReference = paymentReference
+                var current = await _paymentRepo.GetByRazorpayOrderIdAsync(payment.RazorpayOrderId!);
+                if (current?.RazorpayPaymentId != null)
+                    return;
+
+                payment.RazorpayPaymentId = razorpayPaymentId;
+                payment.RazorpaySignature = signature;
+                payment.DatePaid = DateTime.UtcNow;
+                payment.VerifiedAt = DateTime.UtcNow;
+                await _paymentRepo.UpdateAsync(payment);
+                await _paymentRepo.SaveChangesAsync();
+
+                await _subscriptionService.ActivatePaidPlanAsync(payment.SocietyId, planId, payment.Amount, razorpayPaymentId);
             });
         }
 

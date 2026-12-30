@@ -279,6 +279,12 @@ namespace SocietyLedger.Infrastructure.Services
                     throw new DuplicateException("user", "email");
             }
 
+            // Login asks only for the email or username, so each must belong to one person in the whole app.
+            if (!string.IsNullOrWhiteSpace(dto.Email) && await _userRepo.GetByUsernameOrEmailAsync(dto.Email) != null)
+                throw new DuplicateException("user", "email");
+            if (!string.IsNullOrWhiteSpace(dto.Username) && await _userRepo.GetByUsernameOrEmailAsync(dto.Username) != null)
+                throw new DuplicateException("user", "username");
+
             // Check for duplicate username in the same society
             if (!string.IsNullOrWhiteSpace(dto.Username))
             {
@@ -352,7 +358,8 @@ namespace SocietyLedger.Infrastructure.Services
             // Check if new email conflicts with another user in the same society
             if (!AreSameEmail(user.Email, normalizedEmail))
             {
-                var conflictingUser = await _userRepo.GetByEmailAndSocietyAsync(normalizedEmail, societyId);
+                var conflictingUser = await _userRepo.GetByEmailAndSocietyAsync(normalizedEmail, societyId)
+                    ?? await _userRepo.GetByUsernameOrEmailAsync(normalizedEmail);
                 if (conflictingUser != null)
                     throw new DuplicateException("user", "email");
             }
@@ -369,6 +376,9 @@ namespace SocietyLedger.Infrastructure.Services
             var role = await _roleRepo.GetByCodeAsync(dto.RoleCode);
             if (role == null)
                 throw new ValidationException($"Invalid role code '{dto.RoleCode}'. Must be 'society_admin' or 'viewer'.");
+
+            if (role.Code != RoleCodes.SocietyAdmin && await IsOnlyAdminAsync(user.PublicId, societyId))
+                throw new ConflictException("This is the only admin. Make another member an admin first.");
 
             // Update user
             user.Name = normalizedName;
@@ -417,30 +427,10 @@ namespace SocietyLedger.Infrastructure.Services
             if (user == null)
                 throw new NotFoundException("User", publicId.ToString());
 
-            // Block deletion if this is the last active admin in the society.
-            var isAdmin = await _db.users
-                .Include(u => u.role)
-                .AnyAsync(u => u.public_id == publicId
-                            && u.society_id == societyId
-                            && !u.is_deleted
-                            && u.role != null
-                            && u.role.code == RoleCodes.SocietyAdmin);
-
-            if (isAdmin)
-            {
-                var activeAdminCount = await _db.users
-                    .Include(u => u.role)
-                    .CountAsync(u => u.society_id == societyId
-                                 && !u.is_deleted
-                                 && u.is_active
-                                 && u.role != null
-                                 && u.role.code == RoleCodes.SocietyAdmin);
-
-                if (activeAdminCount <= 1)
-                    throw new ConflictException(
-                        "Cannot delete the only admin user in the society. " +
-                        "Assign another user as admin first.");
-            }
+            if (await IsOnlyAdminAsync(publicId, societyId))
+                throw new ConflictException(
+                    "Cannot delete the only admin user in the society. " +
+                    "Assign another user as admin first.");
 
             var deleted = await _userRepo.SoftDeleteByPublicIdAsync(publicId, societyId);
             if (deleted)
@@ -448,6 +438,17 @@ namespace SocietyLedger.Infrastructure.Services
                 await _userRepo.SaveChangesAsync();
                 _logger.LogInformation("User {PublicId} soft deleted in society {SocietyId}", publicId, societyId);
             }
+        }
+
+        /// <summary>True when removing this person's admin role would leave the society without an admin.</summary>
+        private async Task<bool> IsOnlyAdminAsync(Guid publicId, long societyId)
+        {
+            var admins = await _db.users
+                .Where(u => u.society_id == societyId && !u.is_deleted && u.is_active
+                         && u.role != null && u.role.code == RoleCodes.SocietyAdmin)
+                .Select(u => u.public_id)
+                .ToListAsync();
+            return admins.Count == 1 && admins[0] == publicId;
         }
 
         private static string? NormalizeEmail(string? email)

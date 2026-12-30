@@ -1,5 +1,8 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Npgsql;
+using NpgsqlTypes;
 using SocietyLedger.Application.DTOs.Billing;
 using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
@@ -43,7 +46,7 @@ namespace SocietyLedger.Infrastructure.Services
             _logger.LogInformation("Bills generated: societyId={SocietyId}, period={Period}, created={Created}, skipped={Skipped}, by={UserId}", societyId, period, outcome.Created, outcome.Skipped, userId);
             var zeroBillCount = outcome.ZeroAmountBills;
             var warnings = zeroBillCount > 0
-                ? new List<string> { $"{zeroBillCount} flat(s) will be billed \u20b90 — no maintenance amount configured. Update flat or society maintenance config." }
+                ? new List<string> { $"{zeroBillCount} flat(s) were not billed because no maintenance amount is set. Set the amount and generate again." }
                 : null;
             return new GenerateBillsResponse(period, outcome.Created, warnings, outcome.ActiveFlats, outcome.Skipped, outcome.Failed, outcome.BilledAmount, outcome.MissingFlatIds);
         }
@@ -76,8 +79,10 @@ namespace SocietyLedger.Infrastructure.Services
                 .Select(b => b.flat_id)
                 .Distinct()
                 .CountAsync();
+            var hasDefaultCharge = await _db.maintenance_configs
+                .AnyAsync(c => c.society_id == societyId && c.default_monthly_charge > 0);
             var activeFlatCount = await _db.flats
-                .CountAsync(f => f.society_id == societyId && !f.is_deleted);
+                .CountAsync(f => f.society_id == societyId && !f.is_deleted && (hasDefaultCharge || f.maintenance_amount > 0));
 
             return new BillingStatusResponse(
                 CurrentMonth   : requestedPeriod,
@@ -255,6 +260,8 @@ namespace SocietyLedger.Infrastructure.Services
                 .FirstOrDefaultAsync(c => c.society_id == flat.society_id);
 
             var amount = ResolveMaintenanceAmount(flat.maintenance_amount, maintConfig?.default_monthly_charge ?? 0m);
+            if (amount <= 0)
+                return; // No amount set yet. A ₹0 bill would stop the real one from being made later.
 
             var now = DateTime.UtcNow;
             var bill = new bill
@@ -277,6 +284,7 @@ namespace SocietyLedger.Infrastructure.Services
                 await using var tx = await _db.Database.BeginTransactionAsync();
                 await _db.bills.AddAsync(bill);
                 await _db.SaveChangesAsync();
+                await UseAdvancesAsync(societyId, [flat.id]);
                 await tx.CommitAsync();
             }
             catch (DbUpdateException ex) when (IsUniqueViolation(ex))
@@ -286,6 +294,54 @@ namespace SocietyLedger.Infrastructure.Services
             }
 
             _logger.LogInformation("Generated bill for flat {FlatId}, period {Period}", flat.id, period);
+        }
+
+        /// <summary>
+        /// Corrects the amount of one bill. A cancelled bill stays with amount 0, so it is not made again,
+        /// and it can be brought back by entering the right amount.
+        /// </summary>
+        public async Task CorrectBillAsync(Guid billPublicId, long userId, CorrectBillRequest request)
+        {
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var flatId = await _db.bills
+                .Where(b => b.public_id == billPublicId && b.society_id == societyId && !b.is_deleted)
+                .Select(b => (long?)b.flat_id)
+                .FirstOrDefaultAsync()
+                ?? throw new NotFoundException("Bill", billPublicId.ToString());
+
+            await using var tx = await _db.Database.BeginTransactionAsync();
+
+            // Same lock the payment screens take, so a payment can't come in midway.
+            await _db.Database.ExecuteSqlRawAsync(SqlQueries.LockFlatById,
+                new NpgsqlParameter("FlatId", flatId), new NpgsqlParameter("SocietyId", societyId));
+
+            var bill = await _db.bills.FirstAsync(b => b.public_id == billPublicId);
+            var paid = bill.paid_amount ?? 0m;
+            if (request.Amount < paid)
+                throw new ConflictException($"\u20b9{paid:N2} is already paid for this bill. Undo that payment first.");
+
+            _db.audit_logs.Add(new audit_log
+            {
+                society_id = societyId,
+                table_name = "bills",
+                record_id = bill.id,
+                record_public_id = bill.public_id,
+                action = "UPDATE",
+                changed_by = userId,
+                changed_at = DateTime.UtcNow,
+                diff = JsonSerializer.Serialize(new { before = bill.amount, after = request.Amount }),
+                metadata = JsonSerializer.Serialize(new { bill.period, reason = request.Reason.Trim() })
+            });
+            bill.amount = request.Amount;
+            bill.updated_at = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
+
+            await _db.Database.ExecuteSqlRawAsync(SqlQueries.RecalculateBillPayment,
+                new NpgsqlParameter("BillId", bill.id), new NpgsqlParameter("Now", DateTime.UtcNow));
+            await UseAdvancesAsync(societyId, [flatId]);
+            await tx.CommitAsync();
+
+            _logger.LogInformation("Bill {BillPublicId} corrected by user {UserId}", billPublicId, userId);
         }
 
         private async Task<GenerationOutcome> GenerateForSocietyAsync(long societyId, string period, string source, long? userId)
@@ -305,6 +361,10 @@ namespace SocietyLedger.Infrastructure.Services
             var candidates = flats.Where(f => !existing.Contains(f.id)).ToList();
             if (candidates.Count == 0) return new GenerationOutcome(flats.Count, 0, existing.Count, 0, 0, 0, Array.Empty<long>());
 
+            // Flats without an amount are left out, so they can be billed once an amount is set.
+            var withoutAmount = candidates.RemoveAll(f => ResolveMaintenanceAmount(f.maintenance_amount, defaultCharge) <= 0);
+            if (candidates.Count == 0) return new GenerationOutcome(flats.Count, 0, existing.Count, 0, 0, withoutAmount, Array.Empty<long>());
+
             var bills = candidates.Select(f => new bill
             {
                 society_id = societyId, flat_id = f.id, period = period,
@@ -319,15 +379,83 @@ namespace SocietyLedger.Infrastructure.Services
                 await using var tx = await _db.Database.BeginTransactionAsync();
                 await _db.bills.AddRangeAsync(bills);
                 await _db.SaveChangesAsync();
+                await UseAdvancesAsync(societyId, bills.Select(b => b.flat_id).ToList());
                 await tx.CommitAsync();
-                return new GenerationOutcome(flats.Count, bills.Count, existing.Count, 0, bills.Sum(b => b.amount), bills.Count(b => b.amount == 0), Array.Empty<long>());
+                return new GenerationOutcome(flats.Count, bills.Count, existing.Count, 0, bills.Sum(b => b.amount), withoutAmount, Array.Empty<long>());
             }
             catch (DbUpdateException ex) when (IsUniqueViolation(ex))
             {
                 foreach (var entry in _db.ChangeTracker.Entries<bill>().Where(e => e.State == EntityState.Added).ToList()) entry.State = EntityState.Detached;
                 var nowExisting = await _db.bills.Where(b => b.society_id == societyId && b.period == period && !b.is_deleted).Select(b => b.flat_id).ToHashSetAsync();
                 var missing = candidates.Select(f => f.id).Where(id => !nowExisting.Contains(id)).ToArray();
-                return new GenerationOutcome(flats.Count, 0, nowExisting.Count(activeIds.Contains), missing.Length, 0, 0, missing);
+                return new GenerationOutcome(flats.Count, 0, nowExisting.Count(activeIds.Contains), missing.Length, 0, withoutAmount, missing);
+            }
+        }
+
+        /// <summary>
+        /// When a flat gets a new bill, uses any money it paid ahead: oldest unpaid bill first,
+        /// and whatever is left stays as advance. Runs inside the bill-creation transaction.
+        /// </summary>
+        private async Task UseAdvancesAsync(long societyId, IReadOnlyCollection<long> flatIds)
+        {
+            var advances = _db.maintenance_payments.AsNoTracking()
+                .Where(p => p.society_id == societyId && p.flat_id != null && flatIds.Contains(p.flat_id.Value)
+                         && p.bill_id == null && p.adjustment_id == null && p.category == "maintenance"
+                         && !p.is_deleted && p.reversed_at == null);
+
+            var flatsWithAdvance = await advances.Select(p => p.flat_id!.Value).Distinct().OrderBy(id => id).ToListAsync();
+
+            foreach (var flatId in flatsWithAdvance)
+            {
+                // Same lock the payment screens take, so a payment can't change the flat midway.
+                await _db.Database.ExecuteSqlRawAsync(SqlQueries.LockFlatById,
+                    new NpgsqlParameter("FlatId", flatId), new NpgsqlParameter("SocietyId", societyId));
+
+                // Oldest money on top of the stack; a part-used advance goes back on top.
+                var unused = new Stack<(long Id, decimal Amount, string? Key)>(
+                    (await advances.Where(p => p.flat_id == flatId)
+                        .OrderByDescending(p => p.payment_date).ThenByDescending(p => p.id)
+                        .Select(p => new { p.id, p.amount, p.idempotency_key })
+                        .ToListAsync())
+                    .Select(p => (p.id, p.amount, p.idempotency_key)));
+
+                var unpaidBills = await _db.bills.AsNoTracking()
+                    .Where(b => b.flat_id == flatId && !b.is_deleted
+                             && b.status_code != BillStatusCodes.Cancelled && b.amount > (b.paid_amount ?? 0m))
+                    .OrderBy(b => b.period)
+                    .Select(b => new { b.id, Due = b.amount - (b.paid_amount ?? 0m) })
+                    .ToListAsync();
+
+                foreach (var bill in unpaidBills)
+                {
+                    var due = bill.Due;
+                    while (due > 0 && unused.TryPop(out var advance))
+                    {
+                        var used = Math.Min(due, advance.Amount);
+                        await _db.Database.ExecuteSqlRawAsync(SqlQueries.UseAdvanceForBill,
+                            new NpgsqlParameter("BillId", bill.id),
+                            new NpgsqlParameter("Amount", used),
+                            new NpgsqlParameter("PaymentId", advance.Id));
+
+                        if (advance.Amount > used)
+                        {
+                            var key = new NpgsqlParameter("IdempotencyKey", NpgsqlDbType.Text) { Value = (object?)advance.Key ?? DBNull.Value };
+                            var restId = (await _db.Database.SqlQueryRaw<long>(SqlQueries.KeepRemainingAdvance,
+                                new NpgsqlParameter("Amount", advance.Amount - used),
+                                key,
+                                new NpgsqlParameter("PaymentId", advance.Id)).ToListAsync()).Single();
+                            unused.Push((restId, advance.Amount - used, advance.Key));
+                        }
+                        due -= used;
+                    }
+
+                    if (due < bill.Due)
+                        await _db.Database.ExecuteSqlRawAsync(SqlQueries.RecalculateBillPayment,
+                            new NpgsqlParameter("BillId", bill.id), new NpgsqlParameter("Now", DateTime.UtcNow));
+
+                    if (unused.Count == 0)
+                        break;
+                }
             }
         }
 

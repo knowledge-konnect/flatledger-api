@@ -1,3 +1,4 @@
+using SocietyLedger.Application.DTOs.Billing;
 using FluentValidation;
 using SocietyLedger.Application.DTOs.MaintenancePayment;
 
@@ -12,9 +13,7 @@ namespace SocietyLedger.Application.Validators.MaintenancePayment
                 .WithMessage("Amount must be greater than 0.");
 
             RuleFor(x => x.PaymentDate)
-                // Use a lambda so DateTime.UtcNow is evaluated per-request, not once at
-                // class construction time (a common FluentValidation gotcha).
-                .LessThanOrEqualTo(_ => DateTime.UtcNow)
+                .Must(date => DateOnly.FromDateTime(date!.Value) <= BillingPeriodPolicy.Today())
                     .WithMessage("Payment date cannot be in the future.")
                 .When(x => x.PaymentDate.HasValue);
 

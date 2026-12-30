@@ -38,7 +38,10 @@ namespace SocietyLedger.Infrastructure.Services
             long userId, DateOnly? startDate, DateOnly? endDate, CancellationToken ct = default)
         {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
-            return await _reportRepo.GetIncomeVsExpenseAsync(societyId, startDate, endDate, ct);
+            var report = await _reportRepo.GetIncomeVsExpenseAsync(societyId, startDate, endDate, ct);
+            if (report.Categories.Count == 0)
+                report.Categories = (await _reportRepo.GetExpenseByCategoryAsync(societyId, startDate, endDate, ct)).Categories;
+            return report;
         }
 
         public async Task<FundLedgerReportDto> GetFundLedgerAsync(
@@ -71,14 +74,20 @@ namespace SocietyLedger.Infrastructure.Services
             return await _reportRepo.GetPaymentRegisterAsync(societyId, startDate, endDate, page, pageSize, ct);
         }
 
-        public async Task<(byte[] Bytes, string FileName)> DownloadMonthlyReportAsync(
+        public async Task<MonthlyReportDto> GetMonthlyReportAsync(
             long userId, int year, int month, CancellationToken ct = default)
         {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
             var data = await _reportRepo.GetMonthlyReportDataAsync(societyId, year, month, ct);
             if (string.IsNullOrWhiteSpace(data.SocietyName))
                 throw new SocietyLedger.Domain.Exceptions.NotFoundException("Society", societyId.ToString());
+            return data;
+        }
 
+        public async Task<(byte[] Bytes, string FileName)> DownloadMonthlyReportAsync(
+            long userId, int year, int month, CancellationToken ct = default)
+        {
+            var data = await GetMonthlyReportAsync(userId, year, month, ct);
             var bytes = _exportService.GenerateMonthlyReport(data);
             var monthName = new DateTime(year, month, 1).ToString("MMMM");
             var safeName = SanitizeFileName(data.SocietyName);

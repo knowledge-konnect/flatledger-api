@@ -131,6 +131,10 @@ namespace SocietyLedger.Infrastructure.Services
             _db.refresh_tokens.Add(refreshEntity);
             await _db.SaveChangesAsync();
 
+            // Tokens that ended long ago are of no use; without this the table only grows.
+            var oldTokens = now.AddDays(-30);
+            await _db.refresh_tokens.Where(t => t.user_id == user.Id && t.expires_at < oldTokens).ExecuteDeleteAsync();
+
             _logger.LogInformation("User {UserId} logged in successfully from IP {IP}", user.Id, ipAddress);
 
             return new LoginResponse
@@ -350,7 +354,7 @@ namespace SocietyLedger.Infrastructure.Services
         /// <summary>
         /// Verifies the current password, hashes the new one, and clears the force-password-change flag.
         /// </summary>
-        public async Task<ChangePasswordResponse> ChangePasswordAsync(long userId, ChangePasswordRequest request)
+        public async Task<ChangePasswordResponse> ChangePasswordAsync(long userId, ChangePasswordRequest request, string? currentRefreshToken = null)
         {
             if (request == null)
                 throw new ArgumentNullException(nameof(request));
@@ -377,6 +381,11 @@ namespace SocietyLedger.Infrastructure.Services
 
             await _userRepo.UpdateAsync(user);
             await _userRepo.SaveChangesAsync();
+
+            // Other phones and browsers must log in again; this one stays logged in.
+            if (_refreshRepo != null)
+                await _refreshRepo.RevokeAllAsync(userId, DateTime.UtcNow,
+                    string.IsNullOrWhiteSpace(currentRefreshToken) ? null : _tokenService.HashToken(currentRefreshToken));
 
             _logger.LogInformation("Password changed successfully for user {UserId}", userId);
 
@@ -436,6 +445,8 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new ValidationException("The password reset token has expired.");
 
             await _userRepo.SetPasswordAndClearResetTokenAsync(user.Id, _hasher.Hash(request.NewPassword));
+            if (_refreshRepo != null)
+                await _refreshRepo.RevokeAllAsync(user.Id, DateTime.UtcNow);
 
             var tokenClaims = new TokenClaims(
                 user.Id, user.PublicId, user.Email ?? string.Empty, user.Name,

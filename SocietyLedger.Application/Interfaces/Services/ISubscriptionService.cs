@@ -5,7 +5,7 @@ namespace SocietyLedger.Application.Interfaces.Services
     public interface ISubscriptionService
     {
         Task<SubscriptionStatusResponse> GetSubscriptionStatusAsync(long userId);
-        Task<SubscribeResponse> SubscribeAsync(long userId, SubscribeRequest request);
+        Task ActivatePaidPlanAsync(long societyId, Guid planId, decimal amount, string paymentReference);
         Task CancelSubscriptionAsync(long userId, CancelSubscriptionRequest request);
         Task CreateTrialSubscriptionAsync(long userId, Guid? planId = null);
         Task<(bool valid, string? message)> ValidateSubscriptionAsync(long userId);

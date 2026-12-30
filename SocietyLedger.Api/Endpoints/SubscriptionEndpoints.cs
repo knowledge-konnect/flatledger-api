@@ -97,29 +97,6 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(401)
             .Produces<ErrorResponse>(500);
 
-            // Subscribe to a plan
-            app.MapPost("/subscribe",
-                [Authorize]
-            [SwaggerOperation(
-                    Summary = "Subscribe to a plan",
-                    Description = "Creates a subscription and processes payment."
-                )]
-            async ([FromBody] SubscribeRequest request, ISubscriptionService subscriptionService, HttpContext ctx) =>
-                {
-                    var userId = ctx.GetUserId();
-                    var result = await subscriptionService.SubscribeAsync(userId, request);
-                    return Results.Created("/subscriptions/status", ApiResponse<SubscribeResponse>.Success(result, "Subscription created successfully"));
-                })
-            .AddEndpointFilter<FluentValidationFilter<SubscribeRequest>>()
-            .AddEndpointFilter<ViewerForbiddenFilter>()
-            .WithTags(groupName)
-            .WithApiVersionSet(versionSet)
-            .HasApiVersion(version_1_0)
-            .WithName("Subscribe")
-            .Produces<ApiResponse<SubscribeResponse>>(201)
-            .Produces<ErrorResponse>(400)
-            .Produces<ErrorResponse>(500);
-
             // Cancel subscription
             app.MapPost("/cancel",
                 [Authorize]

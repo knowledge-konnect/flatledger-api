@@ -66,6 +66,7 @@ namespace SocietyLedger.Application.DTOs.Razorpay
     public class PaymentEntity
     {
         public string Id { get; set; } = null!;
+        [System.Text.Json.Serialization.JsonPropertyName("order_id")] // Razorpay's field name
         public string OrderId { get; set; } = null!;
         public decimal Amount { get; set; }
         public string Currency { get; set; } = null!;

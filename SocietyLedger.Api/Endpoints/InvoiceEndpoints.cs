@@ -46,29 +46,6 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(401)
             .Produces<ErrorResponse>(500);
 
-            // Pay invoice
-            app.MapPost("/{invoiceId}/pay",
-                [Authorize("ActiveSubscription")]
-            [SwaggerOperation(
-                    Summary = "Pay invoice",
-                    Description = "Marks an invoice as paid with payment details."
-                )]
-            async (Guid invoiceId, [FromBody] PayInvoiceRequest request, IInvoiceService invoiceService, HttpContext ctx) =>
-                {
-                    var userId = ctx.GetUserId();
-                    var result = await invoiceService.PayInvoiceAsync(invoiceId, userId, request);
-                    return Results.Ok(ApiResponse<InvoiceResponse>.Success(result, "Invoice paid successfully"));
-                })
-            .AddEndpointFilter<FluentValidationFilter<PayInvoiceRequest>>()
-            .WithTags(groupName)
-            .WithApiVersionSet(versionSet)
-            .HasApiVersion(version_1_0)
-            .WithName("PayInvoice")
-            .Produces<ApiResponse<InvoiceResponse>>(200)
-            .Produces<ErrorResponse>(400)
-            .Produces<ErrorResponse>(401)
-            .Produces<ErrorResponse>(500);
-
             // Download invoice as PDF
             app.MapGet("/{invoiceId}/download",
                 [Authorize("ActiveSubscription")]

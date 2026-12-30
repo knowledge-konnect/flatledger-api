@@ -1,15 +1,16 @@
+using SocietyLedger.Application.DTOs.Billing;
 using FluentValidation;
 using SocietyLedger.Application.DTOs.MaintenancePayment;
 
 namespace SocietyLedger.Application.Validators.MaintenancePayment
 {
-    public class CreateMaintenancePaymentRequestValidator : AbstractValidator<CreateMaintenancePaymentRequest>
+    public class MaintenancePaymentRequestValidator : AbstractValidator<MaintenancePaymentRequest>
     {
-        public CreateMaintenancePaymentRequestValidator()
+        public MaintenancePaymentRequestValidator()
         {
             RuleFor(x => x.FlatPublicId)
-                .NotEmpty().WithMessage("FlatPublicId is required.")
-                .Must(id => id != Guid.Empty).WithMessage("FlatPublicId must be a valid GUID.");
+                .Must(id => id.HasValue && id != Guid.Empty).WithMessage("Choose a flat.")
+                .When(x => string.IsNullOrEmpty(x.Category) || x.Category == "maintenance");
 
             RuleFor(x => x.Amount)
                 .GreaterThan(0).WithMessage("Amount must be greater than 0.");
@@ -18,7 +19,7 @@ namespace SocietyLedger.Application.Validators.MaintenancePayment
                 .NotEmpty().WithMessage("Payment date is required.")
                 // Upper-bound checked here; lower-bound (>= onboarding_date) requires a DB
                 // lookup and is enforced in the service layer.
-                .LessThanOrEqualTo(_ => DateTime.UtcNow)
+                .Must(date => DateOnly.FromDateTime(date) <= BillingPeriodPolicy.Today())
                     .WithMessage("Payment date cannot be in the future.");
 
             RuleFor(x => x.PaymentModeCode)

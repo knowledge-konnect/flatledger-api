@@ -1,4 +1,4 @@
-﻿using Asp.Versioning;
+using Asp.Versioning;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -155,7 +155,7 @@ builder.Services.AddRateLimiter(options =>
 {
     options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
     {
-        var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+        var userId = context.User.FindFirst("sub")?.Value
                      ?? context.Connection.RemoteIpAddress?.ToString()
                      ?? "anonymous";
 
@@ -180,6 +180,17 @@ builder.Services.AddRateLimiter(options =>
                 PermitLimit = 5,
                 Window = TimeSpan.FromMinutes(1),
                 QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            }));
+
+    // Per-user limit for subscription payment endpoints.
+    options.AddPolicy("PaymentPolicy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.User.FindFirst("sub")?.Value ?? "anonymous",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));
 
@@ -213,6 +224,9 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(options =>
 {
+    // Keep claim names as issued ("sub", "role"). The default renames them, which made
+    // every role check read an empty role and let viewers edit data.
+    options.MapInboundClaims = false;
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidIssuer = issuer,
@@ -273,17 +287,19 @@ var app = builder.Build();
 // ----------------------------
 // Middleware pipeline
 // ----------------------------
-// Swagger is only served in non-production environments.
-// Swagger is now enabled in all environments (including production)
 // Must be first — corrects Request.Scheme / RemoteIpAddress before any other middleware reads them.
 app.UseForwardedHeaders();
 
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+// The API page is for developers, so it is not shown in production.
+if (!app.Environment.IsProduction())
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "SocietyLedger API V1");
-    c.RoutePrefix = "";
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "SocietyLedger API V1");
+        c.RoutePrefix = "";
+    });
+}
 
 // Skip HTTPS redirect on Render — SSL is terminated at the load balancer
 if (!app.Environment.IsProduction())
@@ -325,18 +341,25 @@ app.UseSerilogRequestLogging(options =>
     };
     options.EnrichDiagnosticContext = (diagCtx, httpCtx) =>
     {
-        diagCtx.Set("UserId", httpCtx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "anonymous");
+        diagCtx.Set("UserId", httpCtx.User.FindFirst("sub")?.Value ?? "anonymous");
         diagCtx.Set("CorrelationId", httpCtx.Request.Headers["X-Correlation-ID"].FirstOrDefault() ?? httpCtx.TraceIdentifier);
     };
 });
 
 app.UseMiddleware<ExceptionMiddleware>();
-app.UseRateLimiter();
 app.UseAuthentication();
+app.UseRateLimiter(); // after authentication, so limits apply per user
 app.UseAuthorization();
 
 // Health check endpoint
 app.MapHealthChecks("/health");
+
+// Also checks the database. Use this one for uptime alerts. Render should keep using /health,
+// because restarting the API doesn't bring a sleeping database back.
+app.MapGet("/health/ready", async (AppDbContext db, CancellationToken ct) =>
+    await db.Database.CanConnectAsync(ct)
+        ? Results.Ok(new { status = "Healthy" })
+        : Results.Json(new { status = "Database not reachable" }, statusCode: 503));
 
 // ----------------------------
 // API Version Set & Endpoints
@@ -391,6 +414,9 @@ app.MapGroup(ApiRoutes.NOTIFICATIONS)
    .MapNotificationRoutes(RouteGroupNames.NOTIFICATION, versionSet);
 
 // Dashboard endpoints
+app.MapGroup(ApiRoutes.CONTACT)
+   .MapContactRoutes("Contact", versionSet);
+
 app.MapGroup(ApiRoutes.DASHBOARD)
    .MapDashboardRoutes(RouteGroupNames.DASHBOARD, versionSet);
 
@@ -430,25 +456,29 @@ app.MapGroup(ApiRoutes.REPORTS)
 // Proactively warm up the Supabase connection pool on startup.
 // Free-tier Supabase instances can take 60-90s to resume from idle; retrying here
 // prevents the first real request from timing out.
-const int maxWarmupAttempts = 5;
-for (int attempt = 1; attempt <= maxWarmupAttempts; attempt++)
+// Runs in the background, so the API opens at once.
+_ = Task.Run(async () =>
 {
-    try
+    const int maxWarmupAttempts = 5;
+    for (int attempt = 1; attempt <= maxWarmupAttempts; attempt++)
     {
-        using var scope = app.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await db.Database.ExecuteSqlRawAsync("SELECT 1");
-        Log.Information("Database warmup successful on attempt {Attempt}.", attempt);
-        break;
+        try
+        {
+            using var scope = app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlRawAsync("SELECT 1");
+            Log.Information("Database warmup successful on attempt {Attempt}.", attempt);
+            break;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("Database warmup attempt {Attempt}/{Max} failed: {Message}", attempt, maxWarmupAttempts, ex.Message);
+            if (attempt < maxWarmupAttempts)
+                await Task.Delay(TimeSpan.FromSeconds(30));
+            else
+                Log.Warning("Database warmup exhausted — first requests may be slow.");
+        }
     }
-    catch (Exception ex)
-    {
-        Log.Warning("Database warmup attempt {Attempt}/{Max} failed: {Message}", attempt, maxWarmupAttempts, ex.Message);
-        if (attempt < maxWarmupAttempts)
-            await Task.Delay(TimeSpan.FromSeconds(30));
-        else
-            Log.Warning("Database warmup exhausted — first requests may be slow.");
-    }
-}
+});
 
 app.Run();

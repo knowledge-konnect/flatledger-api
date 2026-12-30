@@ -4,6 +4,7 @@ using Npgsql;
 using SocietyLedger.Application.DTOs.Reports;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Infrastructure.Data;
+using SocietyLedger.Infrastructure.Services.Common;
 using SocietyLedger.Shared;
 using System.Data;
 using System.Text.Json;
@@ -33,9 +34,11 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         public async Task<List<DefaulterDto>> GetDefaultersReportAsync(
             long societyId, decimal minOutstanding = 0, CancellationToken ct = default)
         {
-            const string sql = "SELECT public.get_defaulters_report(@SocietyId, @MinOutstanding)";
-            var json = await QueryJsonAsync(sql, new { SocietyId = societyId, MinOutstanding = minOutstanding }, ct);
-            return Deserialize<List<DefaulterDto>>(json) ?? new List<DefaulterDto>();
+            await using var connection = (NpgsqlConnection)_connectionFactory.CreateConnection();
+            await connection.OpenAsync(ct);
+            var dues = await connection.QueryAsync<DefaulterDto>(
+                SqlQueries.MemberDues, new { SocietyId = societyId }, commandTimeout: 30);
+            return dues.Where(d => d.TotalOutstanding > minOutstanding).ToList();
         }
 
         public async Task<IncomeVsExpenseDto> GetIncomeVsExpenseAsync(
@@ -98,6 +101,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                     FlatNo      = r.flat_no,
                     OwnerName   = r.owner_name,
                     Amount      = r.amount,
+                    Category    = r.category,
                     PaymentMode = r.payment_mode,
                     Reference   = r.reference,
                     Notes       = r.notes,
@@ -127,7 +131,9 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             p.Add("Year", year);
             p.Add("Month", month);
             var json = await QueryJsonAsync(sql, p, ct);
-            return Deserialize<MonthlyReportDto>(json) ?? new MonthlyReportDto();
+            var report = Deserialize<MonthlyReportDto>(json) ?? new MonthlyReportDto();
+            CountEveryFlatThatOwes(report);
+            return report;
         }
 
         public async Task<YearlyReportDto> GetYearlyReportDataAsync(
@@ -139,7 +145,28 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             p.Add("Year", year);
             p.Add("YearType", yearType);
             var json = await QueryJsonAsync(sql, p, ct);
-            return Deserialize<YearlyReportDto>(json) ?? new YearlyReportDto();
+            var report = Deserialize<YearlyReportDto>(json) ?? new YearlyReportDto();
+            var fund = report.FundPosition;
+            report.Summary = $"Total collected ₹{fund.TotalCollected}, total expenses ₹{fund.TotalExpenses}. Closing balance ₹{fund.ClosingBalance}.";
+            return report;
+        }
+
+        /// <summary>
+        /// The database function counts a flat as paid when this month is paid, even if it still owes
+        /// older dues. Here every flat with a balance is pending, so the report matches the dues list.
+        /// </summary>
+        private static void CountEveryFlatThatOwes(MonthlyReportDto report)
+        {
+            if (report.PaymentSummary == null || report.FlatDetails == null)
+                return;
+
+            var owing = report.FlatDetails.Where(f => f.BalanceAmount > 0).ToList();
+            report.PaymentSummary.Pending = owing.Count;
+            report.PaymentSummary.Paid = report.FlatDetails.Count - owing.Count;
+            report.PaymentSummary.PendingAmount = owing.Sum(f => f.BalanceAmount);
+            report.Alerts = [owing.Count > 0 ? $"{owing.Count} flat(s) have pending payments" : "All flats have cleared dues"];
+            report.Summary = $"Total maintenance collection ₹{report.FundPosition.Collected}, other income ₹{report.PaymentSummary.OtherIncome}, "
+                + $"expenses ₹{report.FundPosition.Expenses}. {owing.Count} flat(s) have pending dues.";
         }
 
         // ------------------------------------------------------------------ //
@@ -253,17 +280,22 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         //  case-insensitive comparison — no custom type mapper required.      //
         //  This record stays private; callers always receive PaymentRegisterDto.
         // ------------------------------------------------------------------ //
-        private sealed record PaymentRegisterRow(
-            DateTime  date_paid,
-            string    flat_no,
-            string    owner_name,
-            decimal   amount,
-            string?   payment_mode,
-            string?   reference,
-            string?   notes,
-            string?   period,
-            string?   period_label,
-            string?   recorded_by,
-            long      total_count);
+        //  Settable properties, not a constructor: a constructor breaks as    //
+        //  soon as the function returns one more column.                      //
+        private sealed class PaymentRegisterRow
+        {
+            public DateTime date_paid { get; init; }
+            public string flat_no { get; init; } = string.Empty;
+            public string owner_name { get; init; } = string.Empty;
+            public decimal amount { get; init; }
+            public string? category { get; init; }
+            public string? payment_mode { get; init; }
+            public string? reference { get; init; }
+            public string? notes { get; init; }
+            public string? period { get; init; }
+            public string? period_label { get; init; }
+            public string? recorded_by { get; init; }
+            public long total_count { get; init; }
+        }
     }
 }

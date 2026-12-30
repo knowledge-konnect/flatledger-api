@@ -303,6 +303,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             return new MaintenancePaymentEntity
             {
                 PublicId = payment.public_id,
+                ReceiptId = payment.receipt_id,
+                Category = payment.category,
                 SocietyId = payment.society_id,
                 SocietyPublicId = payment.society?.public_id ?? Guid.Empty,
                 FlatPublicId = payment.flat?.public_id ?? Guid.Empty,
@@ -310,6 +312,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 Amount = payment.amount,
                 PaymentDate = payment.payment_date,
                 PaymentModeId = payment.payment_mode_id,
+                PaymentModeCode = payment.payment_mode?.code,
                 PaymentModeName = payment.payment_mode?.display_name,
                 ReferenceNumber = payment.reference_number,
                 ReceiptUrl = payment.receipt_url,

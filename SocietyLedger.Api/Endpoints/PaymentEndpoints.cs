@@ -77,20 +77,13 @@ namespace SocietyLedger.Api.Endpoints
 
             // Initiate a refund
             app.MapPost("/refund",
-                [Authorize]
+                [Authorize("SuperAdmin")]
             [SwaggerOperation(
                     Summary = "Initiate a refund",
-                    Description = "Initiates a refund for a specific Razorpay payment. Requires admin privileges."
+                    Description = "Initiates a refund for a specific Razorpay payment. SuperAdmin access required."
                 )]
-            async ([FromBody] RefundRequest request, IRazorpayPaymentService paymentService, HttpContext ctx) =>
+            async ([FromBody] RefundRequest request, IRazorpayPaymentService paymentService) =>
                 {
-                    // Basic role check, could be a policy
-                    if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
-                    {
-                        var errorResponse = ErrorResponse.Create(ErrorCodes.INSUFFICIENT_PERMISSIONS, ErrorMessages.INSUFFICIENT_PERMISSIONS, ctx.TraceIdentifier);
-                        return Results.Json(errorResponse, statusCode: 403);
-                    }
-
                     var result = await paymentService.InitiateRefundAsync(request);
                     return Results.Ok(ApiResponse<RefundResponse>.Success(result, "Refund initiated successfully"));
                 })

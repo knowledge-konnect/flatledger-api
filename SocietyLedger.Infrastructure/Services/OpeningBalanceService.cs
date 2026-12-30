@@ -1,3 +1,4 @@
+using SocietyLedger.Application.DTOs.Billing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using SocietyLedger.Application.DTOs.OpeningBalance;
@@ -196,7 +197,7 @@ namespace SocietyLedger.Infrastructure.Services
                     $"transaction_date ({request.TransactionDate:yyyy-MM-dd}) cannot be earlier than " +
                     $"the society onboarding date ({onboardingDate:yyyy-MM-dd}).");
 
-            if (request.TransactionDate > DateOnly.FromDateTime(DateTime.UtcNow))
+            if (request.TransactionDate > BillingPeriodPolicy.Today())
                 throw new ValidationException(
                     $"transaction_date ({request.TransactionDate:yyyy-MM-dd}) cannot be in the future.");
 

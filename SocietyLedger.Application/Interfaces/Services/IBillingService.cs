@@ -16,6 +16,9 @@ namespace SocietyLedger.Application.Interfaces.Services
         /// </summary>
         Task<GenerateBillsResponse> GenerateBillsAsync(long userId, string period);
 
+        /// <summary>Corrects the amount of one bill and keeps a record of the change. Amount 0 cancels the bill.</summary>
+        Task CorrectBillAsync(Guid billPublicId, long userId, CorrectBillRequest request);
+
         /// <summary>
         /// Returns whether bills have already been generated for the requested month.
         /// </summary>

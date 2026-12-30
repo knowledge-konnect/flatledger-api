@@ -74,6 +74,15 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             {
                 var oldSnapshot = JsonSerializer.Serialize(MapToResponse(existing));
 
+                // Flats still on the old society amount move to the new one. Flats with their own amount keep it.
+                var oldAmount = existing.default_monthly_charge;
+                if (oldAmount > 0 && oldAmount != request.DefaultMonthlyCharge)
+                    await _db.flats
+                        .Where(f => f.society_id == societyId && !f.is_deleted && f.maintenance_amount == oldAmount)
+                        .ExecuteUpdateAsync(x => x
+                            .SetProperty(f => f.maintenance_amount, request.DefaultMonthlyCharge)
+                            .SetProperty(f => f.updated_at, DateTime.UtcNow));
+
                 existing.default_monthly_charge = request.DefaultMonthlyCharge;
                 existing.due_day_of_month = request.DueDayOfMonth;
                 existing.late_fee_per_month = request.LateFeePerMonth;

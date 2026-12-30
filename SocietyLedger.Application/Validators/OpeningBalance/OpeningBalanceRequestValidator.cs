@@ -1,3 +1,4 @@
+using SocietyLedger.Application.DTOs.Billing;
 using FluentValidation;
 using SocietyLedger.Application.DTOs.OpeningBalance;
 
@@ -17,7 +18,7 @@ namespace SocietyLedger.Application.Validators.OpeningBalance
             RuleFor(x => x.TransactionDate)
                 .NotEmpty()
                     .WithMessage("A transaction date is required for the opening entry.")
-                .LessThanOrEqualTo(_ => DateOnly.FromDateTime(DateTime.UtcNow))
+                .LessThanOrEqualTo(_ => BillingPeriodPolicy.Today())
                     .WithMessage("Transaction date cannot be in the future.");
 
             RuleFor(x => x.SocietyOpeningAmount)

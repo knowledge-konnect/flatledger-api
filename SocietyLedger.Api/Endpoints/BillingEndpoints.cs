@@ -152,6 +152,30 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
 
             // POST /billing/generate-for-flat
+            // Corrects one bill; amount 0 cancels it.
+            app.MapPut("/bills/{billPublicId:guid}",
+                [Authorize("ActiveSubscription")]
+                [SwaggerOperation(
+                    Summary     = "Correct or cancel a bill",
+                    Description = "Changes the amount of one bill and keeps the old amount and the reason. Amount 0 cancels the bill. Not allowed below what is already paid."
+                )]
+                async (Guid billPublicId, [FromBody] CorrectBillRequest request, IBillingService billingService, HttpContext ctx) =>
+                {
+                    await billingService.CorrectBillAsync(billPublicId, ctx.GetUserId(), request);
+                    return Results.Ok(ApiResponse<EmptyResponse>.Success(null, request.Amount == 0 ? "Bill cancelled" : "Bill corrected"));
+                })
+            .AddEndpointFilter<ViewerForbiddenFilter>()
+            .AddEndpointFilter<FluentValidationFilter<CorrectBillRequest>>()
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("CorrectBill")
+            .Produces<ApiResponse<EmptyResponse>>(200)
+            .Produces<ErrorResponse>(400)
+            .Produces<ErrorResponse>(403)
+            .Produces<ErrorResponse>(404)
+            .Produces<ErrorResponse>(409);
+
             // Generates a bill for a specific flat for the current month (idempotent).
             app.MapPost("/generate-for-flat",
                 [Authorize]
@@ -165,7 +189,10 @@ namespace SocietyLedger.Api.Endpoints
                     if (userId == 0)
                         return Results.Json(ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "Invalid or missing authentication token", ctx.TraceIdentifier), statusCode: 401);
 
-                    var billingMonth = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1);
+                    if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
+                        return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
+
+                    var billingMonth = BillingPeriodPolicy.Today().ToDateTime(TimeOnly.MinValue);
                     await billingService.GenerateBillForFlatAsync(request.FlatPublicId, userId, billingMonth);
                     return Results.Ok(ApiResponse<string>.Success(null, $"Bill generated for flat {request.FlatPublicId} for {billingMonth:yyyy-MM} (if not already present)."));
                 })

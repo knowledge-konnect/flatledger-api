@@ -20,6 +20,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 PublicId = src.public_id == Guid.Empty ? Guid.NewGuid() : src.public_id,
                 SocietyId = src.society_id,
                 SocietyPublicId = src.society?.public_id ?? Guid.Empty,
+                SocietyName = src.society?.name ?? string.Empty,
                 Name = src.name ?? string.Empty,
                 Email = src.email ?? string.Empty,
                 Username = src.username ?? string.Empty,
@@ -88,7 +89,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 city: src.city,
                 state: src.state,
                 country: null,
-                pincode: src.pincode
+                pincode: src.pincode,
+                onboardingDate: src.onboarding_date
             );
 
             // Use reflection to set protected properties from BaseEntity
@@ -157,6 +159,9 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 OwnerName = entity.owner_name,
                 ContactMobile = entity.contact_mobile,
                 ContactEmail = entity.contact_email,
+                TenantName = entity.tenant_name,
+                TenantMobile = entity.tenant_mobile,
+                TenantEmail = entity.tenant_email,
                 MaintenanceAmount = entity.maintenance_amount,
                 StatusId = entity.status_id,
                 StatusName = entity.status?.display_name ?? string.Empty,
@@ -177,6 +182,9 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 owner_name = domain.OwnerName,
                 contact_mobile = domain.ContactMobile,
                 contact_email = domain.ContactEmail,
+                tenant_name = domain.TenantName,
+                tenant_mobile = domain.TenantMobile,
+                tenant_email = domain.TenantEmail,
                 maintenance_amount = domain.MaintenanceAmount,
                 status_id = domain.StatusId,
                 created_at = domain.CreatedAt,

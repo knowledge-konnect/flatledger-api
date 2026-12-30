@@ -71,6 +71,14 @@ namespace SocietyLedger.Application.DTOs.Reports
         /// </summary>
         public decimal ClosingBalance { get; set; }
 
+        /// <summary>
+        /// All money that came in this month. "Collected" is only what was paid towards this month's bills,
+        /// so opening + cash received − expenses = closing.
+        /// </summary>
+        [JsonProperty("cash_received")]
+        [STJJsonPropertyName("cash_received")]
+        public decimal CashReceived => ClosingBalance - OpeningBalance + Expenses;
+
         [JsonProperty("balance_sign_legend")]
         [STJJsonPropertyName("balance_sign_legend")]
         public string BalanceSignLegend => "Positive = member owes the society; Negative = society owes member (advance).";
@@ -188,6 +196,16 @@ namespace SocietyLedger.Application.DTOs.Reports
         [STJJsonPropertyName("total_outstanding")]
         [STJJsonConverter(typeof(ZeroOnNullDecimalConverter))]
         public decimal TotalOutstanding { get; set; }
+
+        /// <summary>Dues from before the society joined, still unpaid.</summary>
+        [JsonProperty("opening_dues")]
+        [STJJsonPropertyName("opening_dues")]
+        public decimal OpeningDues { get; set; }
+
+        /// <summary>Money paid ahead and not yet used. Already taken off total_outstanding.</summary>
+        [JsonProperty("advance")]
+        [STJJsonPropertyName("advance")]
+        public decimal Advance { get; set; }
 
         [JsonProperty("pending_months")]
         [STJJsonPropertyName("pending_months")]

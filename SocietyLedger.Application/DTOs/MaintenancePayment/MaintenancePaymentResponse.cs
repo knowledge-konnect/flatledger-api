@@ -8,9 +8,10 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
     /// Request for processing a maintenance payment with idempotency.
     /// IdempotencyKey is optional here; the endpoint resolves it from the
     /// <c>Idempotency-Key</c> header, falling back to a generated UUID.
+    /// FlatPublicId may be left out only for other income, such as bank interest.
     /// </summary>
     public record MaintenancePaymentRequest(
-        Guid FlatPublicId,
+        Guid? FlatPublicId,
         decimal Amount,
         DateTime PaymentDate,
         string PaymentModeCode,
@@ -18,25 +19,6 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         string? ReceiptUrl,
         string? Notes,
         string? IdempotencyKey = null,
-        IReadOnlyList<MaintenancePaymentAllocationRequest>? Allocations = null,
-        IReadOnlyList<MaintenancePaymentAdjustmentAllocationRequest>? OpeningBalanceAllocations = null,
-        decimal? AdvanceAmount = null,
-        string? Category = null
-    );
-
-    /// <summary>
-    /// Records a new maintenance payment for a flat.
-    /// The amount is allocated to the outstanding bills (current month first).
-    /// Caller must supply an <c>Idempotency-Key</c> header.
-    /// </summary>
-    public record CreateMaintenancePaymentRequest(
-        Guid FlatPublicId,
-        decimal Amount,
-        DateTime PaymentDate,
-        string PaymentModeCode,
-        string? ReferenceNumber,
-        string? ReceiptUrl,
-        string? Notes,
         IReadOnlyList<MaintenancePaymentAllocationRequest>? Allocations = null,
         IReadOnlyList<MaintenancePaymentAdjustmentAllocationRequest>? OpeningBalanceAllocations = null,
         decimal? AdvanceAmount = null,
@@ -92,6 +74,7 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         public decimal? Amount { get; init; }
         public decimal CashReceived { get; init; }
         public DateTime? PaymentDate { get; init; }
+        public string? PaymentModeCode { get; init; }
         public string? PaymentModeName { get; init; }
         public string? ReferenceNumber { get; init; }
         public string? ReceiptUrl { get; init; }
@@ -197,6 +180,7 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         public string? ReversalReason { get; init; }
         public DateTime PaymentDate { get; init; }
         public short PaymentModeId { get; init; }
+        public string? PaymentModeCode { get; init; }
         public string? PaymentModeName { get; init; }
         public string? ReferenceNumber { get; init; }
         public string? ReceiptUrl { get; init; }
