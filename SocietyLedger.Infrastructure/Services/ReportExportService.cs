@@ -79,7 +79,8 @@ namespace SocietyLedger.Infrastructure.Services
             // Fund Position
             row = WriteSectionHeader(ws, row, ColStart, colEnd, "Fund Position");
             row = WriteKvRow(ws, row, ColStart, "Opening Balance", data.FundPosition.OpeningBalance, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Collected", data.FundPosition.Collected, isAmount: true);
+            row = WriteKvRow(ws, row, ColStart, "Collected for This Month's Bills", data.FundPosition.Collected, isAmount: true);
+            row = WriteKvRow(ws, row, ColStart, "All Money Received", data.FundPosition.CashReceived, isAmount: true);
             row = WriteKvRow(ws, row, ColStart, "Society Other Income", data.PaymentSummary?.OtherIncome ?? 0m, isAmount: true, valueColor: ColourPaidText);
             row = WriteKvRow(ws, row, ColStart, "Expenses", data.FundPosition.Expenses, isAmount: true);
             row = WriteKvRow(ws, row, ColStart, "Closing Balance", data.FundPosition.ClosingBalance, isAmount: true, bold: true, highlight: true);
@@ -463,7 +464,8 @@ namespace SocietyLedger.Infrastructure.Services
             row = WriteSectionHeader(ws, row, ColStart, colEnd, "Fund Position");
             row = WriteKvRow(ws, row, ColStart, "Opening Balance", data.FundPosition.OpeningBalance, isAmount: true);
             row = WriteKvRow(ws, row, ColStart, "Total Billed", data.FundPosition.TotalBilled, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Total Collected", data.FundPosition.TotalCollected, isAmount: true, valueColor: ColourPaidText);
+            row = WriteKvRow(ws, row, ColStart, "Collected for This Year's Bills", data.FundPosition.TotalCollected, isAmount: true, valueColor: ColourPaidText);
+            row = WriteKvRow(ws, row, ColStart, "All Money Received", data.FundPosition.CashReceived, isAmount: true);
             row = WriteKvRow(ws, row, ColStart, "Total Expenses", data.FundPosition.TotalExpenses, isAmount: true);
             row = WriteKvRow(ws, row, ColStart, "Closing Balance", data.FundPosition.ClosingBalance, isAmount: true, bold: true, highlight: true);
             row++;

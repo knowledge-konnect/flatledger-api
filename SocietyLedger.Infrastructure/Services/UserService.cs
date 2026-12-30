@@ -370,6 +370,9 @@ namespace SocietyLedger.Infrastructure.Services
             if (role == null)
                 throw new ValidationException($"Invalid role code '{dto.RoleCode}'. Must be 'society_admin' or 'viewer'.");
 
+            if (role.Code != RoleCodes.SocietyAdmin && await IsOnlyAdminAsync(user.PublicId, societyId))
+                throw new ConflictException("This is the only admin. Make another member an admin first.");
+
             // Update user
             user.Name = normalizedName;
             user.Email = normalizedEmail;
@@ -417,30 +420,10 @@ namespace SocietyLedger.Infrastructure.Services
             if (user == null)
                 throw new NotFoundException("User", publicId.ToString());
 
-            // Block deletion if this is the last active admin in the society.
-            var isAdmin = await _db.users
-                .Include(u => u.role)
-                .AnyAsync(u => u.public_id == publicId
-                            && u.society_id == societyId
-                            && !u.is_deleted
-                            && u.role != null
-                            && u.role.code == RoleCodes.SocietyAdmin);
-
-            if (isAdmin)
-            {
-                var activeAdminCount = await _db.users
-                    .Include(u => u.role)
-                    .CountAsync(u => u.society_id == societyId
-                                 && !u.is_deleted
-                                 && u.is_active
-                                 && u.role != null
-                                 && u.role.code == RoleCodes.SocietyAdmin);
-
-                if (activeAdminCount <= 1)
-                    throw new ConflictException(
-                        "Cannot delete the only admin user in the society. " +
-                        "Assign another user as admin first.");
-            }
+            if (await IsOnlyAdminAsync(publicId, societyId))
+                throw new ConflictException(
+                    "Cannot delete the only admin user in the society. " +
+                    "Assign another user as admin first.");
 
             var deleted = await _userRepo.SoftDeleteByPublicIdAsync(publicId, societyId);
             if (deleted)
@@ -448,6 +431,17 @@ namespace SocietyLedger.Infrastructure.Services
                 await _userRepo.SaveChangesAsync();
                 _logger.LogInformation("User {PublicId} soft deleted in society {SocietyId}", publicId, societyId);
             }
+        }
+
+        /// <summary>True when removing this person's admin role would leave the society without an admin.</summary>
+        private async Task<bool> IsOnlyAdminAsync(Guid publicId, long societyId)
+        {
+            var admins = await _db.users
+                .Where(u => u.society_id == societyId && !u.is_deleted && u.is_active
+                         && u.role != null && u.role.code == RoleCodes.SocietyAdmin)
+                .Select(u => u.public_id)
+                .ToListAsync();
+            return admins.Count == 1 && admins[0] == publicId;
         }
 
         private static string? NormalizeEmail(string? email)

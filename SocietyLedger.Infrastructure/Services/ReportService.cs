@@ -38,7 +38,10 @@ namespace SocietyLedger.Infrastructure.Services
             long userId, DateOnly? startDate, DateOnly? endDate, CancellationToken ct = default)
         {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
-            return await _reportRepo.GetIncomeVsExpenseAsync(societyId, startDate, endDate, ct);
+            var report = await _reportRepo.GetIncomeVsExpenseAsync(societyId, startDate, endDate, ct);
+            if (report.Categories.Count == 0)
+                report.Categories = (await _reportRepo.GetExpenseByCategoryAsync(societyId, startDate, endDate, ct)).Categories;
+            return report;
         }
 
         public async Task<FundLedgerReportDto> GetFundLedgerAsync(

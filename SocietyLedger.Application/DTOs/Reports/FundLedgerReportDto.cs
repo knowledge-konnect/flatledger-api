@@ -35,14 +35,20 @@ namespace SocietyLedger.Application.DTOs.Reports
         public DateOnly TransactionDate { get; set; }
 
         /// <summary>
-        /// Formatted date string for display purposes (ISO-8601: yyyy-MM-dd).
-        /// Derived from <see cref="TransactionDate"/>.
+        /// Same date. The database function sends it under this name.
         /// </summary>
         [JsonPropertyName("date")]
-        public string Date => TransactionDate.ToString("yyyy-MM-dd");
+        public DateOnly Date { get => TransactionDate; set => TransactionDate = value; }
 
         [JsonPropertyName("entry_type")]
         public string EntryType { get; set; } = null!;
+
+        /// <summary>Only read: the database function sends the entry type as "type".</summary>
+        [JsonPropertyName("type")]
+        public string TypeFromDatabase { set => EntryType = value; }
+
+        [JsonPropertyName("category")]
+        public string? Category { get; set; }
 
         [JsonPropertyName("credit")]
         public decimal Credit { get; set; }

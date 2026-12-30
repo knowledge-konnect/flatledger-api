@@ -64,8 +64,8 @@ public static class IncomePaymentEndpoints
                       AND mp.is_deleted = false
                       AND mp.reversed_at IS NULL
                       AND LOWER(mp.category::text) <> 'maintenance'
-                      AND (@PeriodStart IS NULL OR (mp.payment_date >= @PeriodStart AND mp.payment_date < @PeriodEnd))
-                      AND (@Category IS NULL OR LOWER(mp.category::text) = LOWER(@Category))
+                      AND (@PeriodStart::timestamp IS NULL OR (mp.payment_date >= @PeriodStart::timestamp AND mp.payment_date < @PeriodEnd::timestamp))
+                      AND (@Category::text IS NULL OR LOWER(mp.category::text) = LOWER(@Category::text))
                     ORDER BY mp.payment_date DESC, mp.id DESC
                     OFFSET @Offset LIMIT @PageSize
                     """, new

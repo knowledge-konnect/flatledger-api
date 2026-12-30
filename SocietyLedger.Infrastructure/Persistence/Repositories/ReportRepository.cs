@@ -101,6 +101,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                     FlatNo      = r.flat_no,
                     OwnerName   = r.owner_name,
                     Amount      = r.amount,
+                    Category    = r.category,
                     PaymentMode = r.payment_mode,
                     Reference   = r.reference,
                     Notes       = r.notes,
@@ -144,7 +145,10 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             p.Add("Year", year);
             p.Add("YearType", yearType);
             var json = await QueryJsonAsync(sql, p, ct);
-            return Deserialize<YearlyReportDto>(json) ?? new YearlyReportDto();
+            var report = Deserialize<YearlyReportDto>(json) ?? new YearlyReportDto();
+            var fund = report.FundPosition;
+            report.Summary = $"Total collected ₹{fund.TotalCollected}, total expenses ₹{fund.TotalExpenses}. Closing balance ₹{fund.ClosingBalance}.";
+            return report;
         }
 
         /// <summary>
@@ -276,17 +280,22 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         //  case-insensitive comparison — no custom type mapper required.      //
         //  This record stays private; callers always receive PaymentRegisterDto.
         // ------------------------------------------------------------------ //
-        private sealed record PaymentRegisterRow(
-            DateTime  date_paid,
-            string    flat_no,
-            string    owner_name,
-            decimal   amount,
-            string?   payment_mode,
-            string?   reference,
-            string?   notes,
-            string?   period,
-            string?   period_label,
-            string?   recorded_by,
-            long      total_count);
+        //  Settable properties, not a constructor: a constructor breaks as    //
+        //  soon as the function returns one more column.                      //
+        private sealed class PaymentRegisterRow
+        {
+            public DateTime date_paid { get; init; }
+            public string flat_no { get; init; } = string.Empty;
+            public string owner_name { get; init; } = string.Empty;
+            public decimal amount { get; init; }
+            public string? category { get; init; }
+            public string? payment_mode { get; init; }
+            public string? reference { get; init; }
+            public string? notes { get; init; }
+            public string? period { get; init; }
+            public string? period_label { get; init; }
+            public string? recorded_by { get; init; }
+            public long total_count { get; init; }
+        }
     }
 }
