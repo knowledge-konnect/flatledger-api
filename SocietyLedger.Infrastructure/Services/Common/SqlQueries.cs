@@ -30,6 +30,12 @@ namespace SocietyLedger.Infrastructure.Services.Common
             FOR UPDATE";
 
         /// <summary>
+        /// Same lock as <see cref="LockFlatByPublicId"/>, for callers that already have the flat id.
+        /// </summary>
+        public const string LockFlatById = @"
+            SELECT id FROM flats WHERE id = @FlatId AND society_id = @SocietyId FOR UPDATE";
+
+        /// <summary>
         /// Returns all OpeningBalance adjustment rows that still have an outstanding remaining_amount for the given flat, ordered oldest-first (FIFO).
         /// FOR UPDATE prevents concurrent payments from double-allocating the same row.
         /// </summary>
@@ -229,6 +235,93 @@ namespace SocietyLedger.Infrastructure.Services.Common
             SET remaining_amount = remaining_amount + @Amount
             WHERE id = @AdjustmentId
               AND society_id = @SocietyId";
+
+        /// <summary>
+        /// Uses a flat's advance for a bill: the advance row becomes that bill's payment.
+        /// Any amount left over is kept as advance by <see cref="KeepRemainingAdvance"/>.
+        /// The idempotency key is dropped only when the same receipt already paid part of this bill,
+        /// because ux_maintenance_idempotency allows one row per receipt key and bill.
+        /// </summary>
+        public const string UseAdvanceForBill = @"
+            UPDATE maintenance_payments mp
+            SET    bill_id = @BillId,
+                   amount  = @Amount,
+                   notes   = 'Paid from advance',
+                   idempotency_key = CASE WHEN EXISTS (
+                       SELECT 1 FROM maintenance_payments other
+                       WHERE  other.society_id = mp.society_id
+                         AND  other.idempotency_key = mp.idempotency_key
+                         AND  other.bill_id = @BillId) THEN NULL ELSE mp.idempotency_key END
+            WHERE  mp.id = @PaymentId";
+
+        /// <summary>Adds the unused part of an advance back as an advance row on the same receipt.</summary>
+        public const string KeepRemainingAdvance = @"
+            INSERT INTO maintenance_payments
+                (society_id, flat_id, receipt_id, amount, payment_date, payment_mode_id, reference_number,
+                 receipt_url, notes, recorded_by, idempotency_key, created_at, category, outstanding_after_payment)
+            SELECT society_id, flat_id, receipt_id, @Amount, payment_date, payment_mode_id, reference_number,
+                   receipt_url, 'Advance Payment', recorded_by, @IdempotencyKey, created_at, category, outstanding_after_payment
+            FROM   maintenance_payments
+            WHERE  id = @PaymentId
+            RETURNING id";
+
+        /// <summary>
+        /// The one rule for what each flat owes, used by the dashboard and the dues report:
+        /// old dues + unpaid bills − unused advance. A negative balance means the flat is in credit.
+        /// </summary>
+        public const string MemberDues = @"
+            WITH paid AS (
+                SELECT bill_id, SUM(amount) AS amount
+                FROM   maintenance_payments
+                WHERE  society_id = @SocietyId AND is_deleted = FALSE AND reversed_at IS NULL
+                  AND  bill_id IS NOT NULL AND category = 'maintenance'
+                GROUP  BY bill_id
+            ),
+            billed AS (
+                SELECT b.flat_id,
+                       SUM(b.amount)                    AS total_billed,
+                       SUM(COALESCE(p.amount, 0))       AS total_paid,
+                       COUNT(*)                         AS total_months,
+                       COUNT(*)      FILTER (WHERE b.amount > COALESCE(p.amount, 0)) AS pending_months,
+                       MIN(b.period) FILTER (WHERE b.amount > COALESCE(p.amount, 0)) AS oldest_due,
+                       MAX(b.period) FILTER (WHERE b.amount > COALESCE(p.amount, 0)) AS latest_due
+                FROM   bills b
+                LEFT JOIN paid p ON p.bill_id = b.id
+                WHERE  b.society_id = @SocietyId AND b.is_deleted = FALSE AND b.status_code <> 'cancelled'
+                GROUP  BY b.flat_id
+            ),
+            opening AS (
+                SELECT flat_id, SUM(remaining_amount) AS amount
+                FROM   adjustments
+                WHERE  society_id = @SocietyId AND entry_type = 'opening_balance' AND is_deleted = FALSE
+                GROUP  BY flat_id
+            ),
+            advance AS (
+                SELECT flat_id, SUM(amount) AS amount
+                FROM   maintenance_payments
+                WHERE  society_id = @SocietyId AND is_deleted = FALSE AND reversed_at IS NULL
+                  AND  bill_id IS NULL AND adjustment_id IS NULL AND category = 'maintenance'
+                GROUP  BY flat_id
+            )
+            SELECT f.flat_no                        AS FlatNo,
+                   COALESCE(f.owner_name, 'Unknown') AS OwnerName,
+                   f.contact_mobile                 AS ContactMobile,
+                   COALESCE(b.total_billed, 0)      AS TotalBilled,
+                   COALESCE(b.total_paid, 0)        AS TotalPaid,
+                   COALESCE(o.amount, 0)            AS OpeningDues,
+                   COALESCE(a.amount, 0)            AS Advance,
+                   COALESCE(o.amount, 0) + COALESCE(b.total_billed, 0) - COALESCE(b.total_paid, 0)
+                       - COALESCE(a.amount, 0)      AS TotalOutstanding,
+                   COALESCE(b.pending_months, 0)::int AS PendingMonths,
+                   COALESCE(b.total_months, 0)::int   AS TotalMonths,
+                   b.oldest_due                     AS OldestDuePeriod,
+                   b.latest_due                     AS LatestDuePeriod
+            FROM   flats f
+            LEFT JOIN billed  b ON b.flat_id = f.id
+            LEFT JOIN opening o ON o.flat_id = f.id
+            LEFT JOIN advance a ON a.flat_id = f.id
+            WHERE  f.society_id = @SocietyId AND f.is_deleted = FALSE
+            ORDER  BY TotalOutstanding DESC, f.flat_no";
 
         // ── Maintenance Summary (4 focused, index-friendly queries) ──────────
 

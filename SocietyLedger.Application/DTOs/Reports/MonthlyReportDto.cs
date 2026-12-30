@@ -189,6 +189,16 @@ namespace SocietyLedger.Application.DTOs.Reports
         [STJJsonConverter(typeof(ZeroOnNullDecimalConverter))]
         public decimal TotalOutstanding { get; set; }
 
+        /// <summary>Dues from before the society joined, still unpaid.</summary>
+        [JsonProperty("opening_dues")]
+        [STJJsonPropertyName("opening_dues")]
+        public decimal OpeningDues { get; set; }
+
+        /// <summary>Money paid ahead and not yet used. Already taken off total_outstanding.</summary>
+        [JsonProperty("advance")]
+        [STJJsonPropertyName("advance")]
+        public decimal Advance { get; set; }
+
         [JsonProperty("pending_months")]
         [STJJsonPropertyName("pending_months")]
         public int PendingMonths { get; set; }

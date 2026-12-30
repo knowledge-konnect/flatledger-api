@@ -289,7 +289,8 @@ namespace SocietyLedger.Infrastructure.Services
                          && !a.is_deleted);
 
             var paymentsQuery = _db.maintenance_payments.AsNoTracking()
-                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null);
+                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null
+                         && p.category == "maintenance"); // parking and other income is not towards dues
 
             if (startDateUtc.HasValue)
                 adjustmentsQuery = adjustmentsQuery.Where(a => a.created_at >= startDateUtc.Value);
@@ -328,7 +329,8 @@ namespace SocietyLedger.Infrastructure.Services
                     .SumAsync(a => (decimal?)a.amount) ?? 0;
 
                 var paymentsBefore = await _db.maintenance_payments.AsNoTracking()
-                    .Where(p => p.flat_id == flatId && p.payment_date < startDateUtc.Value && !p.is_deleted && p.reversed_at == null)
+                    .Where(p => p.flat_id == flatId && p.payment_date < startDateUtc.Value && !p.is_deleted && p.reversed_at == null
+                             && p.category == "maintenance")
                     .SumAsync(p => (decimal?)p.amount) ?? 0;
 
                 var billsBefore = await _db.bills.AsNoTracking()
@@ -444,6 +446,8 @@ namespace SocietyLedger.Infrastructure.Services
                 entry.Balance = runningBalance;
             }
 
+            var dues = await GetFlatDuesAsync(flatId);
+
             _logger.LogInformation("Flat ledger retrieved for flat {PublicId}", publicId);
 
             return new FlatLedgerResponse
@@ -456,15 +460,34 @@ namespace SocietyLedger.Infrastructure.Services
                 Entries = ledgerEntries,
                 Bills = ledgerBills,
                 OpeningBalances = openingBalances,
-                TotalOutstanding = ledgerBills.Sum(b => b.BalanceAmount),
-                TotalAdvance = await _db.maintenance_payments
-                    .Where(p => p.flat_id == flatId
-                             && !p.is_deleted
-                             && p.reversed_at == null
-                             && p.bill_id == null
-                             && p.adjustment_id == null)
-                    .SumAsync(p => (decimal?)p.amount) ?? 0m
+                TotalOutstanding = Math.Max(dues.Balance, 0m),
+                TotalAdvance = Math.Max(-dues.Balance, 0m)
             };
+        }
+
+        /// <summary>
+        /// What a flat owes: old dues + unpaid bills − unused advance (same rule as SqlQueries.MemberDues).
+        /// A negative balance means the flat is in credit.
+        /// </summary>
+        private async Task<(decimal Opening, decimal Bills, decimal Balance)> GetFlatDuesAsync(long flatId)
+        {
+            var opening = await _db.adjustments
+                .Where(a => a.flat_id == flatId && a.entry_type == EntryTypeCodes.OpeningBalance && !a.is_deleted)
+                .SumAsync(a => (decimal?)a.remaining_amount) ?? 0m;
+
+            var billed = await _db.bills
+                .Where(b => b.flat_id == flatId && !b.is_deleted && b.status_code != BillStatusCodes.Cancelled)
+                .SumAsync(b => (decimal?)b.amount) ?? 0m;
+
+            var payments = await _db.maintenance_payments
+                .Where(p => p.flat_id == flatId && !p.is_deleted && p.reversed_at == null
+                         && p.category == "maintenance" && p.adjustment_id == null)
+                .Select(p => new { p.amount, IsAdvance = p.bill_id == null })
+                .ToListAsync();
+
+            var bills = billed - payments.Where(p => !p.IsAdvance).Sum(p => p.amount);
+            var advance = payments.Where(p => p.IsAdvance).Sum(p => p.amount);
+            return (opening, bills, opening + bills - advance);
         }
 
         /// <summary>
@@ -482,30 +505,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (flat == null)
                 throw new NotFoundException("Flat", publicId.ToString());
 
-            //  Opening Balance Remaining (NOT original amount)
-            var openingBalanceRemaining = await _db.adjustments
-                .Where(a => a.flat_id == flat.id
-                         && a.entry_type == EntryTypeCodes.OpeningBalance
-                         && !a.is_deleted)
-                .SumAsync(a => (decimal?)a.remaining_amount) ?? 0;
-
-            //  Bill Outstanding
-            var billOutstanding = await _db.bills
-                .Where(b => b.flat_id == flat.id
-                         && !b.is_deleted
-                         && b.status_code != BillStatusCodes.Cancelled)
-                .Select(b => new
-                {
-                    b.amount,
-                    allocated = _db.maintenance_payments
-                        .Where(p => p.bill_id == b.id
-                                 && !p.is_deleted
-                                 && p.reversed_at == null
-                                 && p.adjustment_id == null)
-                        .Sum(p => (decimal?)p.amount) ?? 0m
-                })
-                .ToListAsync();
-            var billOutstandingAmount = billOutstanding.Sum(b => Math.Max(b.amount - b.allocated, 0m));
+            var dues = await GetFlatDuesAsync(flat.id);
 
             // Total Charges (optional for UI)
             var totalCharges = await _db.bills
@@ -523,9 +523,9 @@ namespace SocietyLedger.Infrastructure.Services
 
             return new FlatFinancialSummaryResponse
             {
-                OpeningBalanceRemaining = openingBalanceRemaining,
-                BillOutstanding = billOutstandingAmount,
-                TotalOutstanding = openingBalanceRemaining + billOutstandingAmount,
+                OpeningBalanceRemaining = dues.Opening,
+                BillOutstanding = dues.Bills,
+                TotalOutstanding = dues.Balance,
                 TotalCharges = totalCharges,
                 TotalPayments = totalPayments
             };

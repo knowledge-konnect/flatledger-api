@@ -4,10 +4,12 @@ using Npgsql;
 using SocietyLedger.Application.DTOs.Reports;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Infrastructure.Data;
+using SocietyLedger.Infrastructure.Services.Common;
 using SocietyLedger.Shared;
 using System.Data;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace SocietyLedger.Infrastructure.Persistence.Repositories
 {
@@ -33,9 +35,11 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         public async Task<List<DefaulterDto>> GetDefaultersReportAsync(
             long societyId, decimal minOutstanding = 0, CancellationToken ct = default)
         {
-            const string sql = "SELECT public.get_defaulters_report(@SocietyId, @MinOutstanding)";
-            var json = await QueryJsonAsync(sql, new { SocietyId = societyId, MinOutstanding = minOutstanding }, ct);
-            return Deserialize<List<DefaulterDto>>(json) ?? new List<DefaulterDto>();
+            await using var connection = (NpgsqlConnection)_connectionFactory.CreateConnection();
+            await connection.OpenAsync(ct);
+            var dues = await connection.QueryAsync<DefaulterDto>(
+                SqlQueries.MemberDues, new { SocietyId = societyId }, commandTimeout: 30);
+            return dues.Where(d => d.TotalOutstanding > minOutstanding).ToList();
         }
 
         public async Task<IncomeVsExpenseDto> GetIncomeVsExpenseAsync(
@@ -127,7 +131,9 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             p.Add("Year", year);
             p.Add("Month", month);
             var json = await QueryJsonAsync(sql, p, ct);
-            return Deserialize<MonthlyReportDto>(json) ?? new MonthlyReportDto();
+            var report = Deserialize<MonthlyReportDto>(json) ?? new MonthlyReportDto();
+            CountEveryFlatThatOwes(report);
+            return report;
         }
 
         public async Task<YearlyReportDto> GetYearlyReportDataAsync(
@@ -140,6 +146,24 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             p.Add("YearType", yearType);
             var json = await QueryJsonAsync(sql, p, ct);
             return Deserialize<YearlyReportDto>(json) ?? new YearlyReportDto();
+        }
+
+        /// <summary>
+        /// The database function counts a flat as paid when this month is paid, even if it still owes
+        /// older dues. Here every flat with a balance is pending, so the report matches the dues list.
+        /// </summary>
+        private static void CountEveryFlatThatOwes(MonthlyReportDto report)
+        {
+            if (report.PaymentSummary == null || report.FlatDetails == null)
+                return;
+
+            var owing = report.FlatDetails.Where(f => f.BalanceAmount > 0).ToList();
+            report.PaymentSummary.Pending = owing.Count;
+            report.PaymentSummary.Paid = report.FlatDetails.Count - owing.Count;
+            report.PaymentSummary.PendingAmount = owing.Sum(f => f.BalanceAmount);
+            report.Alerts = [owing.Count > 0 ? $"{owing.Count} flat(s) have pending payments" : "All flats have cleared dues"];
+            report.Summary = Regex.Replace(report.Summary ?? string.Empty,
+                @"\d+ flat\(s\) have pending dues", $"{owing.Count} flat(s) have pending dues");
         }
 
         // ------------------------------------------------------------------ //

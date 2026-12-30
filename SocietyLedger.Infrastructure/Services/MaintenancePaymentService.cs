@@ -7,6 +7,7 @@ using SocietyLedger.Domain.Constants;
 using SocietyLedger.Domain.Exceptions;
 using SocietyLedger.Infrastructure.Persistence.Contexts;
 using SocietyLedger.Infrastructure.Services.Common;
+using System.Data;
 using System.Text.RegularExpressions;
 
 namespace SocietyLedger.Infrastructure.Services
@@ -77,13 +78,22 @@ namespace SocietyLedger.Infrastructure.Services
                 || request.AdvanceAmount.HasValue)
                 return await ProcessExplicitPaymentAsync(request, userId, societyId, idempotencyKey);
 
-            var (conn, tx) = await _dapper.BeginTransactionAsync();
+            var (conn, tx) = await _dapper.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await using (conn)
             await using (tx)
             {
                 try
                 {
-                    // ── Step 1: Idempotency check ─────────────────────────────────────────
+                    // ── Step 1: Lock flat row ──
+                    // Lock the flat first: payments for one flat run one at a time, so a double tap waits
+                    // here and then finds the first payment in the idempotency check below.
+                    var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(
+                        conn, tx,
+                        SqlQueries.LockFlatByPublicId,
+                        new { FlatPublicId = request.FlatPublicId, SocietyId = societyId })
+                        ?? throw new NotFoundException("Flat not found or does not belong to society.");
+
+                    // ── Step 2: Idempotency check ─────────────────────────────────────────
                     var existing = await _dapper.QueryAsync<dynamic>(
                         conn, tx,
                         SqlQueries.CheckMaintenancePaymentIdempotency,
@@ -130,7 +140,7 @@ namespace SocietyLedger.Infrastructure.Services
                         };
                     }
 
-                    // ── Step 2: Resolve payment mode (EF; outside lock scope) ─────────────
+                    // ── Step 3: Resolve payment mode (EF; outside lock scope) ─────────────
                     var paymentModeId = await _db.payment_modes
                         .Where(pm => pm.code == request.PaymentModeCode)
                         .Select(pm => pm.id)
@@ -140,13 +150,6 @@ namespace SocietyLedger.Infrastructure.Services
 
                     var now = DateTime.UtcNow;
                     var receiptId = Guid.NewGuid();
-
-                    // ── Step 3: Lock flat row (serialises all concurrent payments for this flat) ──
-                    var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(
-                        conn, tx,
-                        SqlQueries.LockFlatByPublicId,
-                        new { FlatPublicId = request.FlatPublicId, SocietyId = societyId })
-                        ?? throw new NotFoundException("Flat not found or does not belong to society.");
 
                     var remaining = request.Amount;
                     var allocations = new List<MaintenancePaymentAllocation>();
@@ -209,14 +212,14 @@ namespace SocietyLedger.Infrastructure.Services
                             PaymentPeriod = request.PaymentDate.ToString("yyyy-MM")
                         })).ToList();
 
-                    var billsStartingOutstanding = bills.Sum(b => b.amount - b.PaidAmount);
+                    var billsStartingOutstanding = bills.Sum(b => b.amount - b.paid_amount);
 
                     // ── Step 6: Allocate remaining amount to bills (current month first) ───────────────────
                     foreach (var bill in bills)
                     {
                         if (remaining <= 0) break;
 
-                        var balance = bill.amount - bill.PaidAmount;
+                        var balance = bill.amount - bill.paid_amount;
                         var allocation = Math.Min(balance, remaining);
                         if (allocation <= 0) continue;
 
@@ -339,12 +342,18 @@ namespace SocietyLedger.Infrastructure.Services
             if (paymentModeId == 0)
                 throw new ValidationException($"Invalid payment mode code: {request.PaymentModeCode}");
 
-            var (conn, tx) = await _dapper.BeginTransactionAsync();
+            var (conn, tx) = await _dapper.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await using (conn)
             await using (tx)
             {
                 try
                 {
+                    // Lock before the duplicate check, so a double tap is saved once.
+                    var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx,
+                        SqlQueries.LockFlatByPublicId,
+                        new { FlatPublicId = request.FlatPublicId, SocietyId = societyId })
+                        ?? throw new NotFoundException("Flat not found or does not belong to society.");
+
                     var existing = (await _dapper.QueryAsync<dynamic>(conn, tx,
                         SqlQueries.CheckMaintenancePaymentIdempotency,
                         new { SocietyId = societyId, IdempotencyKey = idempotencyKey })).ToList();
@@ -364,11 +373,6 @@ namespace SocietyLedger.Infrastructure.Services
                             Category = category
                         };
                     }
-
-                    var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx,
-                        SqlQueries.LockFlatByPublicId,
-                        new { FlatPublicId = request.FlatPublicId, SocietyId = societyId })
-                        ?? throw new NotFoundException("Flat not found or does not belong to society.");
 
                     var receiptId = Guid.NewGuid();
                     await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment,
@@ -435,12 +439,17 @@ namespace SocietyLedger.Infrastructure.Services
             if (decimal.Round(billsRequested.Sum(x => x.Amount) + adjustmentsRequested.Sum(x => x.Amount) + advance, 2) != decimal.Round(request.Amount, 2))
                 throw new ValidationException("Receipt amount must equal bill allocations plus opening-balance allocations plus advance.");
 
-            var (conn, tx) = await _dapper.BeginTransactionAsync();
+            var (conn, tx) = await _dapper.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await using (conn)
             await using (tx)
             {
                 try
                 {
+                    // Lock before the duplicate check, so a double tap is saved once.
+                    var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
+                        new { FlatPublicId = request.FlatPublicId, SocietyId = societyId })
+                        ?? throw new NotFoundException("Flat not found or does not belong to society.");
+
                     var existing = await _dapper.QueryAsync<dynamic>(conn, tx,
                         SqlQueries.CheckMaintenancePaymentIdempotency,
                         new { SocietyId = societyId, IdempotencyKey = idempotencyKey });
@@ -449,7 +458,7 @@ namespace SocietyLedger.Infrastructure.Services
                         var rows = (await _dapper.QueryAsync<dynamic>(conn, tx,
                             SqlQueries.GetAllocationsByIdempotencyKey,
                             new { SocietyId = societyId, IdempotencyKey = idempotencyKey })).ToList();
-                        if (rows.Count == 0 || (long)rows[0].flat_id != (await ResolveFlatIdAsync(conn, tx, request.FlatPublicId, societyId)))
+                        if (rows.Count == 0 || (long)rows[0].flat_id != flat.id)
                             throw new ConflictException("The idempotency key is already associated with another flat.");
                         var billAllocs = rows.Where(r => r.bill_public_id != null)
                             .Select(r => new MaintenancePaymentAllocation((Guid)r.bill_public_id, (decimal)r.allocated_amount, (string?)r.period)).ToList();
@@ -469,9 +478,6 @@ namespace SocietyLedger.Infrastructure.Services
                         };
                     }
 
-                    var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
-                        new { FlatPublicId = request.FlatPublicId, SocietyId = societyId })
-                        ?? throw new NotFoundException("Flat not found or does not belong to society.");
                     var receiptId = Guid.NewGuid();
                     var now = DateTime.UtcNow;
 
@@ -504,7 +510,7 @@ namespace SocietyLedger.Infrastructure.Services
                     if (bills.Any(b => string.CompareOrdinal(b.period, paymentPeriod) > 0))
                         throw new ValidationException("A payment cannot be allocated directly to a future bill. Record the remaining amount as advance.");
                     var billMap = bills.ToDictionary(x => x.public_id);
-                    var billsStarting = bills.Sum(x => Math.Max(0, x.amount - x.PaidAmount));
+                    var billsStarting = bills.Sum(x => Math.Max(0, x.amount - x.paid_amount));
 
                     foreach (var item in adjustmentsRequested)
                     {
@@ -540,7 +546,7 @@ namespace SocietyLedger.Infrastructure.Services
                     foreach (var item in billsRequested)
                     {
                         var bill = billMap[item.BillPublicId];
-                        var available = Math.Max(0, bill.amount - bill.PaidAmount);
+                        var available = Math.Max(0, bill.amount - bill.paid_amount);
                         if (item.Amount > available)
                             throw new ValidationException($"Allocation exceeds the remaining balance for bill {bill.period}.");
                         await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment,
@@ -617,13 +623,6 @@ namespace SocietyLedger.Infrastructure.Services
                     throw;
                 }
             }
-        }
-
-        private async Task<long> ResolveFlatIdAsync(Npgsql.NpgsqlConnection conn, Npgsql.NpgsqlTransaction tx, Guid flatPublicId, long societyId)
-        {
-            var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
-                new { FlatPublicId = flatPublicId, SocietyId = societyId });
-            return flat?.id ?? 0;
         }
 
         // ------------------------------------------------------------------ //
@@ -805,12 +804,16 @@ namespace SocietyLedger.Infrastructure.Services
             var receiptId = paymentEntity.receipt_id;
 
             // Soft-delete the payment.
-            var (conn, tx) = await _dapper.BeginTransactionAsync();
+            var (conn, tx) = await _dapper.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await using (conn)
             await using (tx)
             {
                 try
                 {
+                    // Same flat lock as payments, so an undo and a new payment never mix.
+                    await _dapper.QueryFirstOrDefaultAsync<long>(conn, tx, SqlQueries.LockFlatById,
+                        new { FlatId = paymentEntity.flat_id, SocietyId = societyId });
+
                     var rows = (await _dapper.QueryAsync<ReceiptRow>(conn, tx, SqlQueries.ReceiptRows,
                         new { SocietyId = societyId, ReceiptId = receiptId })).ToList();
                     if (rows.Count == 0)
@@ -951,7 +954,7 @@ namespace SocietyLedger.Infrastructure.Services
             public long id { get; init; }
             public Guid public_id { get; init; }
             public decimal amount { get; init; }
-            public decimal PaidAmount { get; set; }
+            public decimal paid_amount { get; init; } // must match the SQL column name: Dapper does not map underscores
             public string status_code { get; init; } = string.Empty;
             public string period { get; init; } = string.Empty;
         }

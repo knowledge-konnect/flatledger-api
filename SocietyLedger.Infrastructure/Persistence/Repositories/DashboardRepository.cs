@@ -2,7 +2,9 @@ using Dapper;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using SocietyLedger.Application.DTOs.Dashboard;
+using SocietyLedger.Application.DTOs.Reports;
 using SocietyLedger.Infrastructure.Data;
+using SocietyLedger.Infrastructure.Services.Common;
 using System.Text.Json;
 
 namespace SocietyLedger.Infrastructure.Persistence.Repositories
@@ -65,6 +67,18 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                     throw new InvalidOperationException("Failed to deserialize dashboard response from database.");
 
                 data.Insights ??= new List<string>();
+
+                // Dues come from the shared rule, so Home, the dues report and flat pages agree.
+                var owing = (await connection.QueryAsync<DefaulterDto>(
+                        SqlQueries.MemberDues, new { SocietyId = societyId }, commandTimeout: 30))
+                    .Where(d => d.TotalOutstanding > 0)
+                    .ToList();
+                data.Snapshot.TotalMemberOutstanding = owing.Sum(d => d.TotalOutstanding);
+                data.Snapshot.PendingFlatsCount = owing.Count;
+                data.TopDefaulters = owing
+                    .Take(5)
+                    .Select(d => new TopDefaulter { FlatNo = d.FlatNo, Outstanding = d.TotalOutstanding })
+                    .ToList();
 
                 _logger.LogInformation(
                     "Dashboard data retrieved for societyId: {SocietyId}, startDate: {StartDate}, endDate: {EndDate}",

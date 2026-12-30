@@ -18,7 +18,7 @@ namespace SocietyLedger.Application.DTOs.Flat
 
         /// <summary>
         /// Combined outstanding (signed):
-        /// OpeningBalanceRemaining + BillOutstanding.
+        /// OpeningBalanceRemaining + BillOutstanding − unused advance.
         /// Positive = member owes the society; Negative = society owes the member (advance).
         /// </summary>
         public decimal TotalOutstanding { get; set; }
