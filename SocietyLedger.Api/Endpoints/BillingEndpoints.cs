@@ -168,7 +168,7 @@ namespace SocietyLedger.Api.Endpoints
                     if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
                         return Results.Json(new { error = "Forbidden", message = "You do not have permission to perform this action." }, statusCode: 403);
 
-                    var billingMonth = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1);
+                    var billingMonth = BillingPeriodPolicy.Today().ToDateTime(TimeOnly.MinValue);
                     await billingService.GenerateBillForFlatAsync(request.FlatPublicId, userId, billingMonth);
                     return Results.Ok(ApiResponse<string>.Success(null, $"Bill generated for flat {request.FlatPublicId} for {billingMonth:yyyy-MM} (if not already present)."));
                 })

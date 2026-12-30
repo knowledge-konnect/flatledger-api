@@ -10,6 +10,10 @@ public static class BillingPeriodPolicy
     public static string GetPeriod(DateTimeOffset instant) =>
         TimeZoneInfo.ConvertTime(instant, IndiaTimeZone).ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
+    /// <summary>Today's date in India. The server clock is UTC, which is 5½ hours behind.</summary>
+    public static DateOnly Today() =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, IndiaTimeZone).DateTime);
+
     public static string GetCurrentPeriod() => GetPeriod(DateTimeOffset.UtcNow);
 
     public static bool IsValid(string period) =>

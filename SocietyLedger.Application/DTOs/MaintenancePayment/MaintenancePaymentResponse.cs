@@ -73,6 +73,7 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         public decimal? Amount { get; init; }
         public decimal CashReceived { get; init; }
         public DateTime? PaymentDate { get; init; }
+        public string? PaymentModeCode { get; init; }
         public string? PaymentModeName { get; init; }
         public string? ReferenceNumber { get; init; }
         public string? ReceiptUrl { get; init; }
@@ -178,6 +179,7 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         public string? ReversalReason { get; init; }
         public DateTime PaymentDate { get; init; }
         public short PaymentModeId { get; init; }
+        public string? PaymentModeCode { get; init; }
         public string? PaymentModeName { get; init; }
         public string? ReferenceNumber { get; init; }
         public string? ReceiptUrl { get; init; }

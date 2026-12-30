@@ -71,6 +71,14 @@ namespace SocietyLedger.Application.DTOs.Reports
         /// </summary>
         public decimal ClosingBalance { get; set; }
 
+        /// <summary>
+        /// All money that came in this month. "Collected" is only what was paid towards this month's bills,
+        /// so opening + cash received − expenses = closing.
+        /// </summary>
+        [JsonProperty("cash_received")]
+        [STJJsonPropertyName("cash_received")]
+        public decimal CashReceived => ClosingBalance - OpeningBalance + Expenses;
+
         [JsonProperty("balance_sign_legend")]
         [STJJsonPropertyName("balance_sign_legend")]
         public string BalanceSignLegend => "Positive = member owes the society; Negative = society owes member (advance).";

@@ -9,7 +9,6 @@ using SocietyLedger.Shared;
 using System.Data;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 
 namespace SocietyLedger.Infrastructure.Persistence.Repositories
 {
@@ -162,8 +161,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             report.PaymentSummary.Paid = report.FlatDetails.Count - owing.Count;
             report.PaymentSummary.PendingAmount = owing.Sum(f => f.BalanceAmount);
             report.Alerts = [owing.Count > 0 ? $"{owing.Count} flat(s) have pending payments" : "All flats have cleared dues"];
-            report.Summary = Regex.Replace(report.Summary ?? string.Empty,
-                @"\d+ flat\(s\) have pending dues", $"{owing.Count} flat(s) have pending dues");
+            report.Summary = $"Total maintenance collection ₹{report.FundPosition.Collected}, other income ₹{report.PaymentSummary.OtherIncome}, "
+                + $"expenses ₹{report.FundPosition.Expenses}. {owing.Count} flat(s) have pending dues.";
         }
 
         // ------------------------------------------------------------------ //

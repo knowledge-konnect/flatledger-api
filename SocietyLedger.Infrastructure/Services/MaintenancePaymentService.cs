@@ -1,3 +1,5 @@
+using SocietyLedger.Application.DTOs.Billing;
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using SocietyLedger.Application.DTOs.MaintenancePayment;
@@ -307,6 +309,79 @@ namespace SocietyLedger.Infrastructure.Services
             return payments.Select(MapToResponse);
         }
 
+        /// <summary>One month for every flat: billed, paid and still to pay.</summary>
+        public async Task<MaintenanceMonthResponse> GetMonthAsync(long userId, string? period)
+        {
+            var currentPeriod = BillingPeriodPolicy.GetCurrentPeriod();
+            period = string.IsNullOrWhiteSpace(period) ? currentPeriod : period;
+            if (!BillingPeriodPolicy.IsValid(period))
+                throw new ValidationException("Period format must be yyyy-MM (e.g., 2026-02)");
+
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var society = await _db.societies.AsNoTracking()
+                .Where(s => s.id == societyId)
+                .Select(s => new { s.name, s.onboarding_date })
+                .FirstAsync();
+
+            var flats = (await _dapper.QueryAsync<MaintenanceMonthFlat>(SqlQueries.MonthByFlat,
+                new { SocietyId = societyId, Period = period })).ToList();
+
+            var month = DateTime.ParseExact(period, "yyyy-MM", CultureInfo.InvariantCulture);
+            var firstPeriod = society.onboarding_date.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            return new MaintenanceMonthResponse(
+                society.name,
+                period,
+                string.CompareOrdinal(period, firstPeriod) > 0 ? month.AddMonths(-1).ToString("yyyy-MM", CultureInfo.InvariantCulture) : null,
+                string.CompareOrdinal(period, currentPeriod) < 0 ? month.AddMonths(1).ToString("yyyy-MM", CultureInfo.InvariantCulture) : null,
+                flats.Sum(f => f.Billed),
+                flats.Sum(f => f.Paid),
+                flats);
+        }
+
+        /// <summary>One receipt with all its parts added up. Accepts the receipt id or the id of any part.</summary>
+        public async Task<ReceiptResponse> GetReceiptAsync(Guid id, long userId)
+        {
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var receiptId = (await FindActivePaymentAsync(id, societyId)).receipt_id;
+
+            var parts = await _db.maintenance_payments.AsNoTracking()
+                .Include(p => p.society).Include(p => p.flat).Include(p => p.bill)
+                .Include(p => p.payment_mode).Include(p => p.recorded_byNavigation)
+                .Where(p => p.society_id == societyId && p.receipt_id == receiptId && !p.is_deleted)
+                .OrderBy(p => p.id)
+                .ToListAsync();
+
+            var first = parts[0];
+            return new ReceiptResponse
+            {
+                ReceiptId = receiptId,
+                Category = first.category,
+                SocietyName = first.society?.name,
+                FlatPublicId = first.flat!.public_id,
+                FlatNo = first.flat.flat_no,
+                OwnerName = first.flat.owner_name,
+                ContactMobile = first.flat.contact_mobile,
+                TenantName = first.flat.tenant_name,
+                TenantMobile = first.flat.tenant_mobile,
+                PaymentDate = first.payment_date,
+                PaymentModeCode = first.payment_mode?.code,
+                PaymentModeName = first.payment_mode?.display_name,
+                ReferenceNumber = first.reference_number,
+                RecordedByName = first.recorded_byNavigation?.name,
+                Amount = parts.Sum(p => p.amount),
+                OldDues = parts.Where(p => p.adjustment_id != null).Sum(p => p.amount),
+                Bills = parts.Where(p => p.bill != null)
+                    .GroupBy(p => p.bill!.period)
+                    .OrderBy(g => g.Key)
+                    .Select(g => new ReceiptBill(g.Key, g.Sum(p => p.amount)))
+                    .ToList(),
+                Advance = first.category == Maintenance
+                    ? parts.Where(p => p.bill_id == null && p.adjustment_id == null).Sum(p => p.amount)
+                    : 0m,
+                StillToPay = first.outstanding_after_payment
+            };
+        }
+
         /// <summary>
         /// Corrects the details of a payment. The amount can't be edited: undo the payment and add it again.
         /// Date, method, reference and link belong to the receipt, so they change on all its parts.
@@ -448,6 +523,7 @@ namespace SocietyLedger.Infrastructure.Services
             Amount = p.Amount,
             CashReceived = p.CashReceived > 0 ? p.CashReceived : p.Amount,
             PaymentDate = p.PaymentDate,
+            PaymentModeCode = p.PaymentModeCode,
             PaymentModeName = p.PaymentModeName ?? string.Empty,
             ReferenceNumber = p.ReferenceNumber,
             ReceiptUrl = p.ReceiptUrl,

@@ -436,6 +436,8 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new ValidationException("The password reset token has expired.");
 
             await _userRepo.SetPasswordAndClearResetTokenAsync(user.Id, _hasher.Hash(request.NewPassword));
+            if (_refreshRepo != null)
+                await _refreshRepo.RevokeAllAsync(user.Id, DateTime.UtcNow);
 
             var tokenClaims = new TokenClaims(
                 user.Id, user.PublicId, user.Email ?? string.Empty, user.Name,

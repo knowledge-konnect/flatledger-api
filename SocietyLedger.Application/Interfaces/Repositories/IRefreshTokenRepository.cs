@@ -18,6 +18,9 @@ namespace SocietyLedger.Application.Interfaces.Repositories
 
         /// <summary>Revokes a token by its hash using a targeted UPDATE. No-ops if not found.</summary>
         Task RevokeAsync(string tokenHash, DateTime revokedAt);
+
+        /// <summary>Logs a user out everywhere.</summary>
+        Task RevokeAllAsync(long userId, DateTime revokedAt);
     }
 
     public sealed class RefreshTokenEntity

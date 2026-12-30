@@ -1,4 +1,5 @@
-﻿using SocietyLedger.Application.DTOs.Flat;
+using SocietyLedger.Application.DTOs.Billing;
+using SocietyLedger.Application.DTOs.Flat;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
 using SocietyLedger.Domain.Constants;
@@ -79,22 +80,6 @@ namespace SocietyLedger.Infrastructure.Services
             if (existingFlat != null)
                 throw new DuplicateException("flat", "flat number");
 
-            // Check for duplicate email in the same society
-            if (!string.IsNullOrWhiteSpace(dto.ContactEmail))
-            {
-                var existingEmail = await _repo.GetByEmailAndSocietyAsync(dto.ContactEmail, societyId);
-                if (existingEmail != null)
-                    throw new DuplicateException("flat", "email");
-            }
-
-            // Check for duplicate mobile in the same society
-            if (!string.IsNullOrWhiteSpace(dto.ContactMobile))
-            {
-                var existingMobile = await _repo.GetByMobileAndSocietyAsync(dto.ContactMobile, societyId);
-                if (existingMobile != null)
-                    throw new DuplicateException("flat", "mobile number");
-            }
-
             // Get status by code if provided, otherwise use default
             short? statusId = null;
             if (!string.IsNullOrEmpty(dto.StatusCode))
@@ -115,6 +100,9 @@ namespace SocietyLedger.Infrastructure.Services
                 OwnerName = dto.OwnerName,
                 ContactMobile = dto.ContactMobile,
                 ContactEmail = dto.ContactEmail,
+                TenantName = dto.TenantName,
+                TenantMobile = dto.TenantMobile,
+                TenantEmail = dto.TenantEmail,
                 MaintenanceAmount = dto.MaintenanceAmount ?? 0m,
                 StatusId = statusId,
                 CreatedAt = now,
@@ -163,22 +151,6 @@ namespace SocietyLedger.Infrastructure.Services
                     throw new DuplicateException("flat", "flat number");
             }
 
-            // Check for duplicate email if changing
-            if (!string.IsNullOrWhiteSpace(dto.ContactEmail) && dto.ContactEmail != existing.ContactEmail)
-            {
-                var conflictingEmail = await _repo.GetByEmailAndSocietyAsync(dto.ContactEmail, existing.SocietyId);
-                if (conflictingEmail != null && conflictingEmail.PublicId != existing.PublicId)
-                    throw new DuplicateException("flat", "email");
-            }
-
-            // Check for duplicate mobile if changing
-            if (!string.IsNullOrWhiteSpace(dto.ContactMobile) && dto.ContactMobile != existing.ContactMobile)
-            {
-                var conflictingMobile = await _repo.GetByMobileAndSocietyAsync(dto.ContactMobile, existing.SocietyId);
-                if (conflictingMobile != null && conflictingMobile.PublicId != existing.PublicId)
-                    throw new DuplicateException("flat", "mobile number");
-            }
-
             // Get status by code if provided
             short? statusId = existing.StatusId;
             if (dto.StatusCode != null)
@@ -207,6 +179,9 @@ namespace SocietyLedger.Infrastructure.Services
             existing.OwnerName = dto.OwnerName ?? existing.OwnerName;
             existing.ContactMobile = dto.ContactMobile ?? existing.ContactMobile;
             existing.ContactEmail = dto.ContactEmail ?? existing.ContactEmail;
+            existing.TenantName = dto.TenantName ?? existing.TenantName;
+            existing.TenantMobile = dto.TenantMobile ?? existing.TenantMobile;
+            existing.TenantEmail = dto.TenantEmail ?? existing.TenantEmail;
             existing.MaintenanceAmount = dto.MaintenanceAmount ?? existing.MaintenanceAmount;
             existing.StatusId = statusId;
             existing.UpdatedAt = DateTime.UtcNow;
@@ -230,21 +205,12 @@ namespace SocietyLedger.Infrastructure.Services
             if (existing == null)
                 throw new NotFoundException("Flat", publicId.ToString());
 
-            // #3 — Block deletion when the flat has outstanding unpaid bills.
-            var unpaidBills = await _db.bills
-                .Where(b => b.flat_id == existing.Id
-                         && !b.is_deleted
-                         && b.status_code != BillStatusCodes.Paid
-                         && b.status_code != BillStatusCodes.Cancelled)
-                .Select(b => new { b.amount, b.paid_amount })
-                .ToListAsync();
-
-            if (unpaidBills.Any())
-            {
-                var totalOutstanding = unpaidBills.Sum(b => b.amount - b.paid_amount);
-                throw new ConflictException(
-                    $"Cannot delete flat '{existing.FlatNo}' — it has {unpaidBills.Count} unpaid bill(s) totaling \u20b9{totalOutstanding:N2}. Settle all dues before deleting.");
-            }
+            // A flat that owes money, or has paid ahead, must be settled first.
+            var (_, _, balance) = await GetFlatDuesAsync(existing.Id);
+            if (balance != 0)
+                throw new ConflictException(balance > 0
+                    ? $"Cannot delete flat '{existing.FlatNo}' — it still owes \u20b9{balance:N2}. Settle all dues before deleting."
+                    : $"Cannot delete flat '{existing.FlatNo}' — it has paid \u20b9{-balance:N2} in advance. Return the advance before deleting.");
 
             await _repo.DeleteByPublicIdAsync(publicId, societyId);
             await _repo.SaveChangesAsync();
@@ -562,7 +528,8 @@ namespace SocietyLedger.Infrastructure.Services
                         throw new DuplicateException("flat", "flat number");
 
                     var create = new CreateFlatDto(item.FlatNo, item.OwnerName, item.ContactMobile,
-                        item.ContactEmail, null, null, null, null, item.StatusCode);
+                        item.ContactEmail,
+                        item.TenantName, item.TenantMobile, item.TenantEmail, null, item.StatusCode);
                     succeeded.Add(await CreateAsync(create, userId));
                 }
                 catch (Exception ex)
@@ -573,7 +540,7 @@ namespace SocietyLedger.Infrastructure.Services
 
             if (!skipBilling && succeeded.Count > 0 && _billingService != null)
             {
-                var period = DateTime.UtcNow.ToString("yyyy-MM");
+                var period = BillingPeriodPolicy.GetCurrentPeriod();
                 await _billingService.GenerateBillsAsync(userId, period);
             }
 

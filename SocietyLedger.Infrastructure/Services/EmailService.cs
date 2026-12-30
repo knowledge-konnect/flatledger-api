@@ -75,6 +75,9 @@ namespace SocietyLedger.Infrastructure.Services
                 return true;
             }
 
+            if (resetLink.StartsWith('/'))
+                resetLink = _settings.FrontendUrl.TrimEnd('/') + resetLink; // a link in an email needs the full address
+
             return await SendEmailAsync(email, "Reset Your FlatLedger Password", GetPasswordResetEmailHtml(resetLink));
         }
 

@@ -8,6 +8,8 @@ namespace SocietyLedger.Application.Interfaces.Services
         Task<IEnumerable<MaintenancePaymentResponse>> GetMaintenancePaymentsBySocietyAsync(long userId, string? period = null, int page = 1, int pageSize = 50);
         Task<IEnumerable<MaintenancePaymentResponse>> GetMaintenancePaymentsByFlatAsync(Guid flatPublicId, long userId);
         Task<MaintenancePaymentResponse> UpdateMaintenancePaymentAsync(Guid publicId, long userId, UpdateMaintenancePaymentRequest request);
+        Task<MaintenanceMonthResponse> GetMonthAsync(long userId, string? period);
+        Task<ReceiptResponse> GetReceiptAsync(Guid id, long userId);
         Task DeleteMaintenancePaymentAsync(Guid publicId, long userId);
         Task<IEnumerable<PaymentModeResponse>> GetPaymentModesAsync();
         Task<MaintenanceSummaryResponse> GetMaintenanceSummaryAsync(long userId, string period);

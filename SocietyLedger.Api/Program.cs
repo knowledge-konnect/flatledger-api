@@ -405,6 +405,9 @@ app.MapGroup(ApiRoutes.NOTIFICATIONS)
    .MapNotificationRoutes(RouteGroupNames.NOTIFICATION, versionSet);
 
 // Dashboard endpoints
+app.MapGroup(ApiRoutes.CONTACT)
+   .MapContactRoutes("Contact", versionSet);
+
 app.MapGroup(ApiRoutes.DASHBOARD)
    .MapDashboardRoutes(RouteGroupNames.DASHBOARD, versionSet);
 

@@ -1,4 +1,5 @@
-﻿using Asp.Versioning;
+﻿using SocietyLedger.Application.DTOs.Billing;
+using Asp.Versioning;
 using Asp.Versioning.Builder;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
@@ -74,13 +75,6 @@ namespace SocietyLedger.Api.Endpoints
 
         var societyId = await userContext.GetSocietyIdAsync(userId);
         var flats = await service.GetBySocietyIdAsync(societyId);
-
-        if (flats == null || !flats.Any())
-        {
-            Log.Warning("No flats found for SocietyId {SocietyId}", societyId);
-            var errorResponse = ErrorResponse.Create(ErrorCodes.RESOURCE_NOT_FOUND, ErrorMessages.RESOURCE_NOT_FOUND, ctx.TraceIdentifier);
-            return Results.Json(errorResponse, statusCode: 404);
-        }
 
         Log.Information("Fetched {Count} flats for SocietyId {SocietyId}",
                         flats.Count(), societyId);
@@ -252,6 +246,26 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(404)
             .Produces<ErrorResponse>(500);
 
+            app.MapPost("/financial-summary/bulk", [Authorize("ActiveSubscription")]
+            [SwaggerOperation(
+                Summary = "Get financial summary of several flats",
+                Description = "Same as /{publicId}/financial-summary, for up to 200 flats in one call. Returns a map of flat id to summary."
+            )]
+            async ([FromBody] BulkFinancialSummaryRequest request, [FromServices] IFlatService service, HttpContext ctx) =>
+            {
+                if (request.FlatPublicIds.Count > 200)
+                    return Results.BadRequest(ErrorResponse.Create(ErrorCodes.INVALID_REQUEST, "Ask for at most 200 flats at a time.", ctx.TraceIdentifier));
+
+                var result = await service.GetBulkFinancialSummaryAsync(request.FlatPublicIds, ctx.GetUserId());
+                return Results.Ok(ApiResponse<Dictionary<string, FlatFinancialSummaryResponse>>.Success(result.Summaries, "Flat financial summaries retrieved successfully"));
+            })
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .Produces<ApiResponse<Dictionary<string, FlatFinancialSummaryResponse>>>(200)
+            .Produces<ErrorResponse>(400)
+            .Produces<ErrorResponse>(401);
+
             app.MapGet("/statuses",
                 [Authorize("ActiveSubscription")]
             [SwaggerOperation(
@@ -336,14 +350,15 @@ namespace SocietyLedger.Api.Endpoints
                         }
 
                         // Map to CreateFlatDto — maintenanceAmount sourced from society maintenance config
-                        var flatDto = new CreateFlatDto(item!.FlatNo, item.OwnerName, item.ContactMobile, item.ContactEmail, defaultMaintenanceAmount, item.StatusCode);
+                        var flatDto = new CreateFlatDto(item!.FlatNo, item.OwnerName, item.ContactMobile, item.ContactEmail,
+                            item.TenantName, item.TenantMobile, item.TenantEmail, defaultMaintenanceAmount, item.StatusCode);
                         var createdFlat = await service.CreateAsync(flatDto, userId);
                         succeeded.Add(createdFlat);
 
                         // Auto-generate current-month bill for the newly created flat
                         try
                         {
-                            var billingMonth = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1);
+                            var billingMonth = BillingPeriodPolicy.Today().ToDateTime(TimeOnly.MinValue);
                             await billingService.GenerateBillForFlatAsync(createdFlat.PublicId, userId, billingMonth);
                         }
                         catch (Exception billingEx)

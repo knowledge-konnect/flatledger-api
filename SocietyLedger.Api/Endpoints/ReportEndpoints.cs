@@ -164,6 +164,32 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(401)
             .Produces<ErrorResponse>(500);
 
+            // Monthly report as data, for showing on a screen
+            app.MapGet("/monthly",
+                [Authorize("ActiveSubscription")]
+            [SwaggerOperation(
+                    Summary = "Get Monthly Report",
+                    Description = "The same figures as the monthly Excel report, as JSON."
+                )]
+            async (
+                    IReportService reportService,
+                    HttpContext ctx,
+                    [FromQuery] int year,
+                    [FromQuery] int month,
+                    CancellationToken ct) =>
+                {
+                    if (month < 1 || month > 12 || year < 2000 || year > 2100) return Results.Json(
+                        ErrorResponse.Create(ErrorCodes.INVALID_REQUEST, "Give a month from 1 to 12 and a year from 2000 to 2100.", ctx.TraceIdentifier), statusCode: 400);
+
+                    var report = await reportService.GetMonthlyReportAsync(ctx.GetUserId(), year, month, ct);
+                    return Results.Ok(ApiResponse<MonthlyReportDto>.Success(report, "Monthly report retrieved successfully"));
+                })
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet).HasApiVersion(v1)
+            .WithName("GetMonthlyReport")
+            .Produces<ApiResponse<MonthlyReportDto>>(200)
+            .Produces<ErrorResponse>(400);
+
             // Download Monthly Report
             app.MapGet("/download/monthly",
                 [Authorize("ActiveSubscription")]

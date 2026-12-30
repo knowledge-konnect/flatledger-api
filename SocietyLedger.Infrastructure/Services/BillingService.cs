@@ -45,7 +45,7 @@ namespace SocietyLedger.Infrastructure.Services
             _logger.LogInformation("Bills generated: societyId={SocietyId}, period={Period}, created={Created}, skipped={Skipped}, by={UserId}", societyId, period, outcome.Created, outcome.Skipped, userId);
             var zeroBillCount = outcome.ZeroAmountBills;
             var warnings = zeroBillCount > 0
-                ? new List<string> { $"{zeroBillCount} flat(s) will be billed \u20b90 — no maintenance amount configured. Update flat or society maintenance config." }
+                ? new List<string> { $"{zeroBillCount} flat(s) were not billed because no maintenance amount is set. Set the amount and generate again." }
                 : null;
             return new GenerateBillsResponse(period, outcome.Created, warnings, outcome.ActiveFlats, outcome.Skipped, outcome.Failed, outcome.BilledAmount, outcome.MissingFlatIds);
         }
@@ -78,8 +78,10 @@ namespace SocietyLedger.Infrastructure.Services
                 .Select(b => b.flat_id)
                 .Distinct()
                 .CountAsync();
+            var hasDefaultCharge = await _db.maintenance_configs
+                .AnyAsync(c => c.society_id == societyId && c.default_monthly_charge > 0);
             var activeFlatCount = await _db.flats
-                .CountAsync(f => f.society_id == societyId && !f.is_deleted);
+                .CountAsync(f => f.society_id == societyId && !f.is_deleted && (hasDefaultCharge || f.maintenance_amount > 0));
 
             return new BillingStatusResponse(
                 CurrentMonth   : requestedPeriod,
@@ -257,6 +259,8 @@ namespace SocietyLedger.Infrastructure.Services
                 .FirstOrDefaultAsync(c => c.society_id == flat.society_id);
 
             var amount = ResolveMaintenanceAmount(flat.maintenance_amount, maintConfig?.default_monthly_charge ?? 0m);
+            if (amount <= 0)
+                return; // No amount set yet. A ₹0 bill would stop the real one from being made later.
 
             var now = DateTime.UtcNow;
             var bill = new bill
@@ -308,6 +312,10 @@ namespace SocietyLedger.Infrastructure.Services
             var candidates = flats.Where(f => !existing.Contains(f.id)).ToList();
             if (candidates.Count == 0) return new GenerationOutcome(flats.Count, 0, existing.Count, 0, 0, 0, Array.Empty<long>());
 
+            // Flats without an amount are left out, so they can be billed once an amount is set.
+            var withoutAmount = candidates.RemoveAll(f => ResolveMaintenanceAmount(f.maintenance_amount, defaultCharge) <= 0);
+            if (candidates.Count == 0) return new GenerationOutcome(flats.Count, 0, existing.Count, 0, 0, withoutAmount, Array.Empty<long>());
+
             var bills = candidates.Select(f => new bill
             {
                 society_id = societyId, flat_id = f.id, period = period,
@@ -324,14 +332,14 @@ namespace SocietyLedger.Infrastructure.Services
                 await _db.SaveChangesAsync();
                 await UseAdvancesAsync(societyId, bills.Select(b => b.flat_id).ToList());
                 await tx.CommitAsync();
-                return new GenerationOutcome(flats.Count, bills.Count, existing.Count, 0, bills.Sum(b => b.amount), bills.Count(b => b.amount == 0), Array.Empty<long>());
+                return new GenerationOutcome(flats.Count, bills.Count, existing.Count, 0, bills.Sum(b => b.amount), withoutAmount, Array.Empty<long>());
             }
             catch (DbUpdateException ex) when (IsUniqueViolation(ex))
             {
                 foreach (var entry in _db.ChangeTracker.Entries<bill>().Where(e => e.State == EntityState.Added).ToList()) entry.State = EntityState.Detached;
                 var nowExisting = await _db.bills.Where(b => b.society_id == societyId && b.period == period && !b.is_deleted).Select(b => b.flat_id).ToHashSetAsync();
                 var missing = candidates.Select(f => f.id).Where(id => !nowExisting.Contains(id)).ToArray();
-                return new GenerationOutcome(flats.Count, 0, nowExisting.Count(activeIds.Contains), missing.Length, 0, 0, missing);
+                return new GenerationOutcome(flats.Count, 0, nowExisting.Count(activeIds.Contains), missing.Length, 0, withoutAmount, missing);
             }
         }
 

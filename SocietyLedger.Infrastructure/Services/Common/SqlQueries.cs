@@ -307,6 +307,71 @@ namespace SocietyLedger.Infrastructure.Services.Common
         /// <summary>What one flat owes now, by the same rule as <see cref="MemberDues"/>.</summary>
         public const string FlatBalance = "SELECT TotalOutstanding FROM (" + MemberDues + ") dues WHERE FlatId = @FlatId";
 
+        /// <summary>
+        /// One month for every flat. Later months are left out, so an old month doesn't show newer dues.
+        /// </summary>
+        public const string MonthByFlat = @"
+            WITH paid AS (
+                SELECT bill_id, SUM(amount) AS amount
+                FROM   maintenance_payments
+                WHERE  society_id = @SocietyId AND is_deleted = FALSE AND reversed_at IS NULL
+                  AND  bill_id IS NOT NULL AND category = 'maintenance'
+                GROUP  BY bill_id
+            ),
+            billed AS (
+                SELECT b.flat_id,
+                       SUM(b.amount)              FILTER (WHERE b.period = @Period) AS amount,
+                       SUM(COALESCE(p.amount, 0)) FILTER (WHERE b.period = @Period) AS paid,
+                       SUM(b.amount - COALESCE(p.amount, 0)) FILTER (WHERE b.period < @Period) AS earlier_due
+                FROM   bills b
+                LEFT JOIN paid p ON p.bill_id = b.id
+                WHERE  b.society_id = @SocietyId AND b.is_deleted = FALSE AND b.status_code <> 'cancelled'
+                  AND  b.period <= @Period
+                GROUP  BY b.flat_id
+            ),
+            opening AS (
+                SELECT flat_id, SUM(remaining_amount) AS amount
+                FROM   adjustments
+                WHERE  society_id = @SocietyId AND entry_type = 'opening_balance' AND is_deleted = FALSE
+                GROUP  BY flat_id
+            ),
+            advance AS (
+                SELECT flat_id, SUM(amount) AS amount
+                FROM   maintenance_payments
+                WHERE  society_id = @SocietyId AND is_deleted = FALSE AND reversed_at IS NULL
+                  AND  bill_id IS NULL AND adjustment_id IS NULL AND category = 'maintenance'
+                GROUP  BY flat_id
+            ),
+            last_payment AS (
+                SELECT DISTINCT ON (mp.flat_id) mp.flat_id, mp.receipt_id, mp.payment_date
+                FROM   maintenance_payments mp
+                LEFT JOIN bills b ON b.id = mp.bill_id
+                WHERE  mp.society_id = @SocietyId AND mp.is_deleted = FALSE AND mp.reversed_at IS NULL
+                  AND  mp.category = 'maintenance'
+                  AND  (b.period = @Period OR to_char(mp.payment_date AT TIME ZONE 'UTC', 'YYYY-MM') = @Period)
+                ORDER  BY mp.flat_id, mp.payment_date DESC, mp.id DESC
+            )
+            SELECT f.public_id                       AS FlatPublicId,
+                   f.flat_no                         AS FlatNo,
+                   f.owner_name                      AS OwnerName,
+                   f.contact_mobile                  AS ContactMobile,
+                   f.tenant_name                     AS TenantName,
+                   f.tenant_mobile                   AS TenantMobile,
+                   COALESCE(b.amount, 0)             AS Billed,
+                   COALESCE(b.paid, 0)               AS Paid,
+                   COALESCE(o.amount, 0) + COALESCE(b.earlier_due, 0) AS OldDues,
+                   GREATEST(COALESCE(o.amount, 0) + COALESCE(b.earlier_due, 0) + COALESCE(b.amount, 0)
+                       - COALESCE(b.paid, 0) - COALESCE(a.amount, 0), 0) AS ToPay,
+                   l.receipt_id                      AS LastReceiptId,
+                   l.payment_date                    AS LastPaidOn
+            FROM   flats f
+            LEFT JOIN billed       b ON b.flat_id = f.id
+            LEFT JOIN opening      o ON o.flat_id = f.id
+            LEFT JOIN advance      a ON a.flat_id = f.id
+            LEFT JOIN last_payment l ON l.flat_id = f.id
+            WHERE  f.society_id = @SocietyId AND f.is_deleted = FALSE
+            ORDER  BY LENGTH(f.flat_no), f.flat_no";
+
         // ── Maintenance Summary (4 focused, index-friendly queries) ──────────
 
         /// <summary>

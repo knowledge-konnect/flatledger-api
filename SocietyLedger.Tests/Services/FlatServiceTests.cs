@@ -239,48 +239,18 @@ public class FlatServiceTests
     }
 
     [Fact]
-    public async Task CreateAsync_DuplicateEmail_ThrowsDuplicateException()
+    public async Task CreateAsync_SameOwnerPhoneAndEmail_IsAllowed()
     {
-        // Arrange
         var flatRepo    = new Mock<IFlatRepository>();
         var userContext = new Mock<IUserContext>();
         userContext.Setup(x => x.GetSocietyIdAsync(DefaultUserId)).ReturnsAsync(DefaultSocietyId);
         flatRepo.Setup(x => x.GetByFlatNoAndSocietyAsync(It.IsAny<string>(), DefaultSocietyId)).ReturnsAsync((Flat?)null);
-        flatRepo.Setup(x => x.GetByEmailAndSocietyAsync("dup@test.com", DefaultSocietyId))
-                .ReturnsAsync(MakeFlat(email: "dup@test.com"));
-
         var service = BuildService(flatRepo, userContext: userContext);
-        var dto     = new CreateFlatDto("Z999", "Owner", null, "DUP@TEST.COM", null, null);
 
-        // Act
-        var act = () => service.CreateAsync(dto, DefaultUserId);
+        await service.CreateAsync(new CreateFlatDto("A1", "Ravi", "9999999999", "ravi@test.com", null, null), DefaultUserId);
+        await service.CreateAsync(new CreateFlatDto("A2", "Ravi", "9999999999", "ravi@test.com", null, null), DefaultUserId);
 
-        // Assert
-        await act.Should().ThrowAsync<DuplicateException>()
-                 .WithMessage("*email*");
-    }
-
-    [Fact]
-    public async Task CreateAsync_DuplicateMobile_ThrowsDuplicateException()
-    {
-        // Arrange
-        var flatRepo    = new Mock<IFlatRepository>();
-        var userContext = new Mock<IUserContext>();
-        userContext.Setup(x => x.GetSocietyIdAsync(DefaultUserId)).ReturnsAsync(DefaultSocietyId);
-        flatRepo.Setup(x => x.GetByFlatNoAndSocietyAsync(It.IsAny<string>(), DefaultSocietyId)).ReturnsAsync((Flat?)null);
-        flatRepo.Setup(x => x.GetByEmailAndSocietyAsync(It.IsAny<string>(), DefaultSocietyId)).ReturnsAsync((Flat?)null);
-        flatRepo.Setup(x => x.GetByMobileAndSocietyAsync("9999999999", DefaultSocietyId))
-                .ReturnsAsync(MakeFlat(mobile: "9999999999"));
-
-        var service = BuildService(flatRepo, userContext: userContext);
-        var dto     = new CreateFlatDto("Z999", "Owner", "9999999999", null, null, null);
-
-        // Act
-        var act = () => service.CreateAsync(dto, DefaultUserId);
-
-        // Assert
-        await act.Should().ThrowAsync<DuplicateException>()
-                 .WithMessage("*mobile number*");
+        flatRepo.Verify(x => x.AddAsync(It.IsAny<Flat>()), Times.Exactly(2));
     }
 
     // ──────────────────────────────────────────────────────────────────────────

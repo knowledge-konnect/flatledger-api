@@ -1,3 +1,4 @@
+using SocietyLedger.Application.DTOs.Billing;
 using FluentValidation;
 using SocietyLedger.Application.DTOs.Expense;
 
@@ -9,7 +10,7 @@ namespace SocietyLedger.Application.Validators.Expense
         {
             RuleFor(x => x.Date)
                 .NotEmpty().WithMessage("Expense date is required.")
-                .LessThanOrEqualTo(_ => DateOnly.FromDateTime(DateTime.UtcNow))
+                .LessThanOrEqualTo(_ => BillingPeriodPolicy.Today())
                     .WithMessage("Expense date cannot be in the future.")
                 .When(x => x.Date.HasValue);
 

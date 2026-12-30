@@ -98,6 +98,7 @@ namespace SocietyLedger.Api.Endpoints
                         return Results.Json(errorResponse, statusCode: 500);
                     }
                 })
+            .AddEndpointFilter<FluentValidationFilter<MaintenancePaymentRequest>>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
@@ -143,6 +144,44 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ApiResponse<ListMaintenancePaymentsResponse>>(200)
             .Produces<ErrorResponse>(400)
             .Produces<ErrorResponse>(500);
+
+            // One month: totals and where every flat stands
+            app.MapGet("/month",
+                [Authorize]
+            [SwaggerOperation(
+                    Summary = "Get one month of maintenance",
+                    Description = "Billed, received, and for every flat: paid, old dues, still to pay and last receipt. Period is YYYY-MM; the current month in India when left out."
+                )]
+            async (IMaintenancePaymentService paymentService, HttpContext ctx, [FromQuery] string? period = null) =>
+                {
+                    var result = await paymentService.GetMonthAsync(ctx.GetUserId(), period);
+                    return Results.Ok(ApiResponse<MaintenanceMonthResponse>.Success(result, "Month retrieved successfully"));
+                })
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("GetMaintenanceMonth")
+            .Produces<ApiResponse<MaintenanceMonthResponse>>(200)
+            .Produces<ErrorResponse>(400);
+
+            // One receipt with its parts added up
+            app.MapGet("/receipts/{receiptId:guid}",
+                [Authorize]
+            [SwaggerOperation(
+                    Summary = "Get a receipt",
+                    Description = "Everything needed to show or share one receipt. Use the receiptId returned when a payment is saved."
+                )]
+            async (Guid receiptId, IMaintenancePaymentService paymentService, HttpContext ctx) =>
+                {
+                    var result = await paymentService.GetReceiptAsync(receiptId, ctx.GetUserId());
+                    return Results.Ok(ApiResponse<ReceiptResponse>.Success(result, "Receipt retrieved successfully"));
+                })
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("GetReceipt")
+            .Produces<ApiResponse<ReceiptResponse>>(200)
+            .Produces<ErrorResponse>(404);
 
             // Get maintenance payment by ID
             app.MapGet("/{publicId:guid}",
@@ -218,7 +257,7 @@ namespace SocietyLedger.Api.Endpoints
                 [Authorize]
             [SwaggerOperation(
                     Summary = "Delete maintenance payment",
-                    Description = "Deletes a maintenance payment."
+                    Description = "Removes a whole receipt, so the flat owes that money again. Accepts the receipt id or the id of any payment in it."
                 )]
             async (Guid publicId, IMaintenancePaymentService paymentService, HttpContext ctx) =>
                 {

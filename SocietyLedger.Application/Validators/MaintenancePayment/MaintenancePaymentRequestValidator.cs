@@ -1,3 +1,4 @@
+using SocietyLedger.Application.DTOs.Billing;
 using FluentValidation;
 using SocietyLedger.Application.DTOs.MaintenancePayment;
 
@@ -18,7 +19,7 @@ namespace SocietyLedger.Application.Validators.MaintenancePayment
                 .NotEmpty().WithMessage("Payment date is required.")
                 // Upper-bound checked here; lower-bound (>= onboarding_date) requires a DB
                 // lookup and is enforced in the service layer.
-                .LessThanOrEqualTo(_ => DateTime.UtcNow)
+                .Must(date => DateOnly.FromDateTime(date) <= BillingPeriodPolicy.Today())
                     .WithMessage("Payment date cannot be in the future.");
 
             RuleFor(x => x.PaymentModeCode)

@@ -1,3 +1,4 @@
+using SocietyLedger.Application.DTOs.Billing;
 using FluentValidation;
 using SocietyLedger.Application.DTOs.Expense;
 
@@ -11,7 +12,7 @@ namespace SocietyLedger.Application.Validators.Expense
                 .NotEmpty().WithMessage("Expense date is required.")
                 // Upper-bound checked here; lower-bound (>= onboarding_date) requires a DB
                 // lookup and is enforced in the service layer.
-                .LessThanOrEqualTo(_ => DateOnly.FromDateTime(DateTime.UtcNow))
+                .LessThanOrEqualTo(_ => BillingPeriodPolicy.Today())
                     .WithMessage("Expense date cannot be in the future.");
 
             RuleFor(x => x.CategoryCode)
