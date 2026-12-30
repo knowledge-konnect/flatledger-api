@@ -9,8 +9,8 @@ namespace SocietyLedger.Application.Validators.MaintenancePayment
         public MaintenancePaymentRequestValidator()
         {
             RuleFor(x => x.FlatPublicId)
-                .NotEmpty().WithMessage("FlatPublicId is required.")
-                .Must(id => id != Guid.Empty).WithMessage("FlatPublicId must be a valid GUID.");
+                .Must(id => id.HasValue && id != Guid.Empty).WithMessage("Choose a flat.")
+                .When(x => string.IsNullOrEmpty(x.Category) || x.Category == "maintenance");
 
             RuleFor(x => x.Amount)
                 .GreaterThan(0).WithMessage("Amount must be greater than 0.");

@@ -58,7 +58,7 @@ public static class IncomePaymentEndpoints
                            mp.reversed_by,
                            mp.reversal_reason
                     FROM maintenance_payments mp
-                    JOIN flats f ON f.id = mp.flat_id
+                    LEFT JOIN flats f ON f.id = mp.flat_id
                     LEFT JOIN payment_modes pm ON pm.id = mp.payment_mode_id
                     WHERE mp.society_id = @SocietyId
                       AND mp.is_deleted = false
@@ -113,9 +113,9 @@ public static class IncomePaymentEndpoints
     {
         public Guid public_id { get; init; }
         public Guid receipt_id { get; init; }
-        public long flat_id { get; init; }
-        public Guid flat_public_id { get; init; }
-        public string flat_no { get; init; } = string.Empty;
+        public long? flat_id { get; init; }
+        public Guid? flat_public_id { get; init; }
+        public string? flat_no { get; init; }
         public decimal amount { get; init; }
         public DateTime payment_date { get; init; }
         public string category { get; init; } = string.Empty;

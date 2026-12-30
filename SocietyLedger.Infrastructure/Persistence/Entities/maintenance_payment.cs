@@ -21,7 +21,8 @@ public partial class maintenance_payment
 
     public long society_id { get; set; }
 
-    public long flat_id { get; set; }
+    /// <summary>Null for society-level income, such as bank interest.</summary>
+    public long? flat_id { get; set; }
 
     public long? bill_id { get; set; }
 

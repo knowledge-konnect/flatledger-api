@@ -68,17 +68,15 @@ namespace SocietyLedger.Infrastructure.Services
             await using (conn)
             await using (tx)
             {
-                var flat = await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
-                    new { request.FlatPublicId, SocietyId = societyId })
-                    ?? throw new NotFoundException("Flat not found or does not belong to society.");
+                var flat = await LockPayerAsync(conn, tx, request.FlatPublicId, societyId, category);
 
-                var alreadySaved = await FindSavedPaymentAsync(conn, tx, request, societyId, flat.id, key);
+                var alreadySaved = await FindSavedPaymentAsync(conn, tx, request, societyId, flat?.id, key);
                 if (alreadySaved != null)
                     return alreadySaved;
 
                 var parts = category != Maintenance ? [new PaymentPart(request.Amount, request.Notes)]
-                    : HasOwnSplit(request) ? await UseRequestedSplitAsync(conn, tx, request, societyId, flat.id)
-                    : await SplitOldestFirstAsync(conn, tx, request, societyId, flat.id);
+                    : HasOwnSplit(request) ? await UseRequestedSplitAsync(conn, tx, request, societyId, flat!.id)
+                    : await SplitOldestFirstAsync(conn, tx, request, societyId, flat!.id);
 
                 var receiptId = Guid.NewGuid();
                 var now = DateTime.UtcNow;
@@ -92,7 +90,7 @@ namespace SocietyLedger.Infrastructure.Services
                     await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment, new
                     {
                         SocietyId = societyId,
-                        FlatId = flat.id,
+                        FlatId = flat?.id,
                         ReceiptId = receiptId,
                         BillId = part.Bill?.id,
                         AdjustmentId = part.OldDues?.id,
@@ -116,7 +114,7 @@ namespace SocietyLedger.Infrastructure.Services
                 if (category == Maintenance)
                 {
                     stillToPay = await _dapper.QueryFirstOrDefaultAsync<decimal>(conn, tx, SqlQueries.FlatBalance,
-                        new { SocietyId = societyId, FlatId = flat.id });
+                        new { SocietyId = societyId, FlatId = flat!.id });
                     await _dapper.ExecuteAsync(conn, tx, SqlQueries.UpdateOutstandingAfterPayment,
                         new { SocietyId = societyId, ReceiptId = receiptId, OutstandingAfterPayment = stillToPay });
                 }
@@ -129,6 +127,22 @@ namespace SocietyLedger.Infrastructure.Services
                 var advance = category == Maintenance ? parts.Where(p => p.IsAdvance).Sum(p => p.Amount) : 0m;
                 return SavedResponse(request, category, receiptId, bills, advance, stillToPay);
             }
+        }
+
+        /// <summary>
+        /// Locks the flat, or the society when other income has no flat, so payments are saved one at a time.
+        /// </summary>
+        private async Task<FlatRow?> LockPayerAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid? flatPublicId, long societyId, string category)
+        {
+            if (flatPublicId is null && category != Maintenance)
+            {
+                await _dapper.ExecuteAsync(conn, tx, "SELECT pg_advisory_xact_lock(@SocietyId)", new { SocietyId = societyId });
+                return null;
+            }
+
+            return await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
+                new { FlatPublicId = flatPublicId, SocietyId = societyId })
+                ?? throw new NotFoundException("Flat not found or does not belong to society.");
         }
 
         private static bool HasOwnSplit(MaintenancePaymentRequest request)
@@ -219,7 +233,7 @@ namespace SocietyLedger.Infrastructure.Services
 
         /// <summary>Returns the payment saved earlier with the same key, or null if this is a new one.</summary>
         private async Task<MaintenancePaymentResponse?> FindSavedPaymentAsync(
-            NpgsqlConnection conn, NpgsqlTransaction tx, MaintenancePaymentRequest request, long societyId, long flatId, string key)
+            NpgsqlConnection conn, NpgsqlTransaction tx, MaintenancePaymentRequest request, long societyId, long? flatId, string key)
         {
             var rows = (await _dapper.QueryAsync<SavedRow>(conn, tx, SqlQueries.GetAllocationsByIdempotencyKey,
                 new { SocietyId = societyId, IdempotencyKey = key })).ToList();
@@ -357,12 +371,12 @@ namespace SocietyLedger.Infrastructure.Services
                 ReceiptId = receiptId,
                 Category = first.category,
                 SocietyName = first.society?.name,
-                FlatPublicId = first.flat!.public_id,
-                FlatNo = first.flat.flat_no,
-                OwnerName = first.flat.owner_name,
-                ContactMobile = first.flat.contact_mobile,
-                TenantName = first.flat.tenant_name,
-                TenantMobile = first.flat.tenant_mobile,
+                FlatPublicId = first.flat?.public_id,
+                FlatNo = first.flat?.flat_no,
+                OwnerName = first.flat?.owner_name,
+                ContactMobile = first.flat?.contact_mobile,
+                TenantName = first.flat?.tenant_name,
+                TenantMobile = first.flat?.tenant_mobile,
                 PaymentDate = first.payment_date,
                 PaymentModeCode = first.payment_mode?.code,
                 PaymentModeName = first.payment_mode?.display_name,
@@ -564,7 +578,7 @@ namespace SocietyLedger.Infrastructure.Services
         private sealed class SavedRow
         {
             public Guid receipt_id { get; init; }
-            public long flat_id { get; init; }
+            public long? flat_id { get; init; }
             public string category { get; init; } = Maintenance;
             public bool is_deleted { get; init; }
             public Guid? bill_public_id { get; init; }

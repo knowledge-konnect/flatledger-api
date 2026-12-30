@@ -8,9 +8,10 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
     /// Request for processing a maintenance payment with idempotency.
     /// IdempotencyKey is optional here; the endpoint resolves it from the
     /// <c>Idempotency-Key</c> header, falling back to a generated UUID.
+    /// FlatPublicId may be left out only for other income, such as bank interest.
     /// </summary>
     public record MaintenancePaymentRequest(
-        Guid FlatPublicId,
+        Guid? FlatPublicId,
         decimal Amount,
         DateTime PaymentDate,
         string PaymentModeCode,

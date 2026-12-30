@@ -399,11 +399,11 @@ namespace SocietyLedger.Infrastructure.Services
         private async Task UseAdvancesAsync(long societyId, IReadOnlyCollection<long> flatIds)
         {
             var advances = _db.maintenance_payments.AsNoTracking()
-                .Where(p => p.society_id == societyId && flatIds.Contains(p.flat_id)
+                .Where(p => p.society_id == societyId && p.flat_id != null && flatIds.Contains(p.flat_id.Value)
                          && p.bill_id == null && p.adjustment_id == null && p.category == "maintenance"
                          && !p.is_deleted && p.reversed_at == null);
 
-            var flatsWithAdvance = await advances.Select(p => p.flat_id).Distinct().OrderBy(id => id).ToListAsync();
+            var flatsWithAdvance = await advances.Select(p => p.flat_id!.Value).Distinct().OrderBy(id => id).ToListAsync();
 
             foreach (var flatId in flatsWithAdvance)
             {

@@ -44,8 +44,9 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         public Guid ReceiptId { get; init; }
         public string? Category { get; init; }
         public string? SocietyName { get; init; }
-        public Guid FlatPublicId { get; init; }
-        public string FlatNo { get; init; } = string.Empty;
+        /// <summary>Flat details are empty for society-level income.</summary>
+        public Guid? FlatPublicId { get; init; }
+        public string? FlatNo { get; init; }
         public string? OwnerName { get; init; }
         public string? ContactMobile { get; init; }
         public string? TenantName { get; init; }
