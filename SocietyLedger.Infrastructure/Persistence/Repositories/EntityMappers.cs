@@ -88,7 +88,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 city: src.city,
                 state: src.state,
                 country: null,
-                pincode: src.pincode
+                pincode: src.pincode,
+                onboardingDate: src.onboarding_date
             );
 
             // Use reflection to set protected properties from BaseEntity
