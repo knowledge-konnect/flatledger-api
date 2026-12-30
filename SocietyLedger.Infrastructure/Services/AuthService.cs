@@ -131,6 +131,10 @@ namespace SocietyLedger.Infrastructure.Services
             _db.refresh_tokens.Add(refreshEntity);
             await _db.SaveChangesAsync();
 
+            // Tokens that ended long ago are of no use; without this the table only grows.
+            var oldTokens = now.AddDays(-30);
+            await _db.refresh_tokens.Where(t => t.user_id == user.Id && t.expires_at < oldTokens).ExecuteDeleteAsync();
+
             _logger.LogInformation("User {UserId} logged in successfully from IP {IP}", user.Id, ipAddress);
 
             return new LoginResponse
