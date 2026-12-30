@@ -20,6 +20,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 PublicId = src.public_id == Guid.Empty ? Guid.NewGuid() : src.public_id,
                 SocietyId = src.society_id,
                 SocietyPublicId = src.society?.public_id ?? Guid.Empty,
+                SocietyName = src.society?.name ?? string.Empty,
                 Name = src.name ?? string.Empty,
                 Email = src.email ?? string.Empty,
                 Username = src.username ?? string.Empty,
