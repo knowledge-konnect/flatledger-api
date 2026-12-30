@@ -50,6 +50,7 @@ namespace SocietyLedger.Api.Endpoints
                 return Results.Ok(ApiResponse<FlatResponseDto>.Success(result, "Flat created successfully"));
             })
             .AddEndpointFilter<FluentValidationFilter<CreateFlatDto>>()
+            .AddEndpointFilter<FlatLimitFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
@@ -377,6 +378,7 @@ namespace SocietyLedger.Api.Endpoints
                 Log.Information("Bulk flat create completed: {SucceededCount} succeeded, {FailedCount} failed", succeeded.Count, failed.Count);
                 return Results.Ok(new BulkCreateFlatsResponse(succeeded, failed));
             })
+            .AddEndpointFilter<FlatLimitFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)

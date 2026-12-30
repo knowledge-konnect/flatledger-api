@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -293,6 +294,54 @@ namespace SocietyLedger.Infrastructure.Services
             }
 
             _logger.LogInformation("Generated bill for flat {FlatId}, period {Period}", flat.id, period);
+        }
+
+        /// <summary>
+        /// Corrects the amount of one bill. A cancelled bill stays with amount 0, so it is not made again,
+        /// and it can be brought back by entering the right amount.
+        /// </summary>
+        public async Task CorrectBillAsync(Guid billPublicId, long userId, CorrectBillRequest request)
+        {
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var flatId = await _db.bills
+                .Where(b => b.public_id == billPublicId && b.society_id == societyId && !b.is_deleted)
+                .Select(b => (long?)b.flat_id)
+                .FirstOrDefaultAsync()
+                ?? throw new NotFoundException("Bill", billPublicId.ToString());
+
+            await using var tx = await _db.Database.BeginTransactionAsync();
+
+            // Same lock the payment screens take, so a payment can't come in midway.
+            await _db.Database.ExecuteSqlRawAsync(SqlQueries.LockFlatById,
+                new NpgsqlParameter("FlatId", flatId), new NpgsqlParameter("SocietyId", societyId));
+
+            var bill = await _db.bills.FirstAsync(b => b.public_id == billPublicId);
+            var paid = bill.paid_amount ?? 0m;
+            if (request.Amount < paid)
+                throw new ConflictException($"\u20b9{paid:N2} is already paid for this bill. Undo that payment first.");
+
+            _db.audit_logs.Add(new audit_log
+            {
+                society_id = societyId,
+                table_name = "bills",
+                record_id = bill.id,
+                record_public_id = bill.public_id,
+                action = "UPDATE",
+                changed_by = userId,
+                changed_at = DateTime.UtcNow,
+                diff = JsonSerializer.Serialize(new { before = bill.amount, after = request.Amount }),
+                metadata = JsonSerializer.Serialize(new { bill.period, reason = request.Reason.Trim() })
+            });
+            bill.amount = request.Amount;
+            bill.updated_at = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
+
+            await _db.Database.ExecuteSqlRawAsync(SqlQueries.RecalculateBillPayment,
+                new NpgsqlParameter("BillId", bill.id), new NpgsqlParameter("Now", DateTime.UtcNow));
+            await UseAdvancesAsync(societyId, [flatId]);
+            await tx.CommitAsync();
+
+            _logger.LogInformation("Bill {BillPublicId} corrected by user {UserId}", billPublicId, userId);
         }
 
         private async Task<GenerationOutcome> GenerateForSocietyAsync(long societyId, string period, string source, long? userId)

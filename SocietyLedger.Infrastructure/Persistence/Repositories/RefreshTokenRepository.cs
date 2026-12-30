@@ -72,10 +72,10 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                     .SetProperty(r => r.revoked_at, revokedAt));
         }
 
-        public async Task RevokeAllAsync(long userId, DateTime revokedAt)
+        public async Task RevokeAllAsync(long userId, DateTime revokedAt, string? exceptTokenHash = null)
         {
             await _db.refresh_tokens
-                .Where(r => r.user_id == userId && !r.is_revoked)
+                .Where(r => r.user_id == userId && !r.is_revoked && r.token_hash != exceptTokenHash)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(r => r.is_revoked, true)
                     .SetProperty(r => r.revoked_at, revokedAt));

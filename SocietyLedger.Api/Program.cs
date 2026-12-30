@@ -1,4 +1,4 @@
-﻿using Asp.Versioning;
+using Asp.Versioning;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -287,17 +287,19 @@ var app = builder.Build();
 // ----------------------------
 // Middleware pipeline
 // ----------------------------
-// Swagger is only served in non-production environments.
-// Swagger is now enabled in all environments (including production)
 // Must be first — corrects Request.Scheme / RemoteIpAddress before any other middleware reads them.
 app.UseForwardedHeaders();
 
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+// The API page is for developers, so it is not shown in production.
+if (!app.Environment.IsProduction())
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "SocietyLedger API V1");
-    c.RoutePrefix = "";
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "SocietyLedger API V1");
+        c.RoutePrefix = "";
+    });
+}
 
 // Skip HTTPS redirect on Render — SSL is terminated at the load balancer
 if (!app.Environment.IsProduction())
@@ -351,6 +353,13 @@ app.UseAuthorization();
 
 // Health check endpoint
 app.MapHealthChecks("/health");
+
+// Also checks the database. Use this one for uptime alerts. Render should keep using /health,
+// because restarting the API doesn't bring a sleeping database back.
+app.MapGet("/health/ready", async (AppDbContext db, CancellationToken ct) =>
+    await db.Database.CanConnectAsync(ct)
+        ? Results.Ok(new { status = "Healthy" })
+        : Results.Json(new { status = "Database not reachable" }, statusCode: 503));
 
 // ----------------------------
 // API Version Set & Endpoints
@@ -447,25 +456,29 @@ app.MapGroup(ApiRoutes.REPORTS)
 // Proactively warm up the Supabase connection pool on startup.
 // Free-tier Supabase instances can take 60-90s to resume from idle; retrying here
 // prevents the first real request from timing out.
-const int maxWarmupAttempts = 5;
-for (int attempt = 1; attempt <= maxWarmupAttempts; attempt++)
+// Runs in the background, so the API opens at once.
+_ = Task.Run(async () =>
 {
-    try
+    const int maxWarmupAttempts = 5;
+    for (int attempt = 1; attempt <= maxWarmupAttempts; attempt++)
     {
-        using var scope = app.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await db.Database.ExecuteSqlRawAsync("SELECT 1");
-        Log.Information("Database warmup successful on attempt {Attempt}.", attempt);
-        break;
+        try
+        {
+            using var scope = app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlRawAsync("SELECT 1");
+            Log.Information("Database warmup successful on attempt {Attempt}.", attempt);
+            break;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("Database warmup attempt {Attempt}/{Max} failed: {Message}", attempt, maxWarmupAttempts, ex.Message);
+            if (attempt < maxWarmupAttempts)
+                await Task.Delay(TimeSpan.FromSeconds(30));
+            else
+                Log.Warning("Database warmup exhausted — first requests may be slow.");
+        }
     }
-    catch (Exception ex)
-    {
-        Log.Warning("Database warmup attempt {Attempt}/{Max} failed: {Message}", attempt, maxWarmupAttempts, ex.Message);
-        if (attempt < maxWarmupAttempts)
-            await Task.Delay(TimeSpan.FromSeconds(30));
-        else
-            Log.Warning("Database warmup exhausted — first requests may be slow.");
-    }
-}
+});
 
 app.Run();

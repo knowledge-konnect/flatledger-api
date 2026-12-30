@@ -350,7 +350,7 @@ namespace SocietyLedger.Infrastructure.Services
         /// <summary>
         /// Verifies the current password, hashes the new one, and clears the force-password-change flag.
         /// </summary>
-        public async Task<ChangePasswordResponse> ChangePasswordAsync(long userId, ChangePasswordRequest request)
+        public async Task<ChangePasswordResponse> ChangePasswordAsync(long userId, ChangePasswordRequest request, string? currentRefreshToken = null)
         {
             if (request == null)
                 throw new ArgumentNullException(nameof(request));
@@ -377,6 +377,11 @@ namespace SocietyLedger.Infrastructure.Services
 
             await _userRepo.UpdateAsync(user);
             await _userRepo.SaveChangesAsync();
+
+            // Other phones and browsers must log in again; this one stays logged in.
+            if (_refreshRepo != null)
+                await _refreshRepo.RevokeAllAsync(userId, DateTime.UtcNow,
+                    string.IsNullOrWhiteSpace(currentRefreshToken) ? null : _tokenService.HashToken(currentRefreshToken));
 
             _logger.LogInformation("Password changed successfully for user {UserId}", userId);
 

@@ -152,6 +152,30 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
 
             // POST /billing/generate-for-flat
+            // Corrects one bill; amount 0 cancels it.
+            app.MapPut("/bills/{billPublicId:guid}",
+                [Authorize("ActiveSubscription")]
+                [SwaggerOperation(
+                    Summary     = "Correct or cancel a bill",
+                    Description = "Changes the amount of one bill and keeps the old amount and the reason. Amount 0 cancels the bill. Not allowed below what is already paid."
+                )]
+                async (Guid billPublicId, [FromBody] CorrectBillRequest request, IBillingService billingService, HttpContext ctx) =>
+                {
+                    await billingService.CorrectBillAsync(billPublicId, ctx.GetUserId(), request);
+                    return Results.Ok(ApiResponse<EmptyResponse>.Success(null, request.Amount == 0 ? "Bill cancelled" : "Bill corrected"));
+                })
+            .AddEndpointFilter<ViewerForbiddenFilter>()
+            .AddEndpointFilter<FluentValidationFilter<CorrectBillRequest>>()
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("CorrectBill")
+            .Produces<ApiResponse<EmptyResponse>>(200)
+            .Produces<ErrorResponse>(400)
+            .Produces<ErrorResponse>(403)
+            .Produces<ErrorResponse>(404)
+            .Produces<ErrorResponse>(409);
+
             // Generates a bill for a specific flat for the current month (idempotent).
             app.MapPost("/generate-for-flat",
                 [Authorize]

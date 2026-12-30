@@ -8,7 +8,7 @@ namespace SocietyLedger.Application.Interfaces.Services
         Task<RegisterResponse> RegisterAsync(RegisterRequest request, string ipAddress);
         Task<LoginResponse> RefreshTokenAsync(string token, string ipAddress);
         Task RevokeRefreshTokenAsync(string token, string ipAddress);
-        Task<ChangePasswordResponse> ChangePasswordAsync(long userId, ChangePasswordRequest request);
+        Task<ChangePasswordResponse> ChangePasswordAsync(long userId, ChangePasswordRequest request, string? currentRefreshToken = null);
 
         /// <summary>
         /// Initiates password reset: always returns the same message (no email enumeration).

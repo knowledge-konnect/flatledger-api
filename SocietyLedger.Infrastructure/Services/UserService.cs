@@ -279,6 +279,12 @@ namespace SocietyLedger.Infrastructure.Services
                     throw new DuplicateException("user", "email");
             }
 
+            // Login asks only for the email or username, so each must belong to one person in the whole app.
+            if (!string.IsNullOrWhiteSpace(dto.Email) && await _userRepo.GetByUsernameOrEmailAsync(dto.Email) != null)
+                throw new DuplicateException("user", "email");
+            if (!string.IsNullOrWhiteSpace(dto.Username) && await _userRepo.GetByUsernameOrEmailAsync(dto.Username) != null)
+                throw new DuplicateException("user", "username");
+
             // Check for duplicate username in the same society
             if (!string.IsNullOrWhiteSpace(dto.Username))
             {
@@ -352,7 +358,8 @@ namespace SocietyLedger.Infrastructure.Services
             // Check if new email conflicts with another user in the same society
             if (!AreSameEmail(user.Email, normalizedEmail))
             {
-                var conflictingUser = await _userRepo.GetByEmailAndSocietyAsync(normalizedEmail, societyId);
+                var conflictingUser = await _userRepo.GetByEmailAndSocietyAsync(normalizedEmail, societyId)
+                    ?? await _userRepo.GetByUsernameOrEmailAsync(normalizedEmail);
                 if (conflictingUser != null)
                     throw new DuplicateException("user", "email");
             }
