@@ -18,6 +18,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         {
             var entity = new contact_request
             {
+                public_id = Guid.NewGuid(),
                 name    = record.Name,
                 email   = record.Email,
                 subject = record.Subject,
