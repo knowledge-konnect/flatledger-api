@@ -155,7 +155,7 @@ builder.Services.AddRateLimiter(options =>
 {
     options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
     {
-        var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+        var userId = context.User.FindFirst("sub")?.Value
                      ?? context.Connection.RemoteIpAddress?.ToString()
                      ?? "anonymous";
 
@@ -180,6 +180,17 @@ builder.Services.AddRateLimiter(options =>
                 PermitLimit = 5,
                 Window = TimeSpan.FromMinutes(1),
                 QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            }));
+
+    // Per-user limit for subscription payment endpoints.
+    options.AddPolicy("PaymentPolicy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.User.FindFirst("sub")?.Value ?? "anonymous",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));
 
@@ -213,6 +224,9 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(options =>
 {
+    // Keep claim names as issued ("sub", "role"). The default renames them, which made
+    // every role check read an empty role and let viewers edit data.
+    options.MapInboundClaims = false;
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidIssuer = issuer,
@@ -325,14 +339,14 @@ app.UseSerilogRequestLogging(options =>
     };
     options.EnrichDiagnosticContext = (diagCtx, httpCtx) =>
     {
-        diagCtx.Set("UserId", httpCtx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "anonymous");
+        diagCtx.Set("UserId", httpCtx.User.FindFirst("sub")?.Value ?? "anonymous");
         diagCtx.Set("CorrelationId", httpCtx.Request.Headers["X-Correlation-ID"].FirstOrDefault() ?? httpCtx.TraceIdentifier);
     };
 });
 
 app.UseMiddleware<ExceptionMiddleware>();
-app.UseRateLimiter();
 app.UseAuthentication();
+app.UseRateLimiter(); // after authentication, so limits apply per user
 app.UseAuthorization();
 
 // Health check endpoint

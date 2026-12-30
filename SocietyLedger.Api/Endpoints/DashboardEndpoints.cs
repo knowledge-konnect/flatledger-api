@@ -6,6 +6,7 @@ using Serilog;
 using SocietyLedger.Api.Extensions;
 using SocietyLedger.Application.DTOs.Dashboard;
 using SocietyLedger.Infrastructure.Services;
+using SocietyLedger.Infrastructure.Services.Common;
 using SocietyLedger.Shared;
 using Swashbuckle.AspNetCore.Annotations;
 
@@ -28,6 +29,7 @@ namespace SocietyLedger.Api.Endpoints
                 )]
                 async (
                     IDashboardService dashboardService,
+                    IUserContext userContext,
                     HttpContext ctx,
                     [FromQuery] DateTime? startDate,
                     [FromQuery] DateTime? endDate,
@@ -36,9 +38,8 @@ namespace SocietyLedger.Api.Endpoints
                     if (startDate.HasValue && endDate.HasValue && startDate > endDate)
                         return Results.BadRequest(ErrorResponse.Create(ErrorCodes.INVALID_REQUEST, "Start date must be before end date.", ctx.TraceIdentifier));
 
-                    // Society ID resolution is handled inside the service using the userId claim.
-                    var userId = ctx.GetUserId();
-                    var data = await dashboardService.GetDashboardDataAsync(userId, startDate, endDate, cancellationToken);
+                    var societyId = await userContext.GetSocietyIdAsync(ctx.GetUserId());
+                    var data = await dashboardService.GetDashboardDataAsync(societyId, startDate, endDate, cancellationToken);
                     return Results.Ok(ApiResponse<DashboardResponseDto>.Success(data, "Dashboard data retrieved successfully"));
                 })
             .WithTags(groupName)

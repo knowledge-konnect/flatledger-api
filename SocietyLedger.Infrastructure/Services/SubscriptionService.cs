@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using SocietyLedger.Application.DTOs.Subscription;
@@ -47,7 +48,8 @@ namespace SocietyLedger.Infrastructure.Services
         /// </summary>
         public async Task<SubscriptionStatusResponse> GetSubscriptionStatusAsync(long userId)
         {
-            var subscription = await _subscriptionRepo.GetByUserIdAsync(userId);
+            // A subscription belongs to the society, so every member sees the same status.
+            var subscription = await _subscriptionRepo.GetBySocietyIdAsync(await GetSocietyIdAsync(userId));
 
             if (subscription == null)
             {
@@ -98,111 +100,81 @@ namespace SocietyLedger.Infrastructure.Services
         }
 
         /// <summary>
-        /// Subscribes a user to a plan, blocks re-subscribe if paid period is still active, creates invoice atomically.
+        /// Activates a plan for a society after its payment is confirmed. If the society still has
+        /// paid time left, the new period starts when that ends, so paying early loses nothing.
+        /// The caller must run this in the same transaction that marks the payment as paid.
         /// </summary>
-        public async Task<SubscribeResponse> SubscribeAsync(long userId, SubscribeRequest request)
+        public async Task ActivatePaidPlanAsync(long societyId, Guid planId, decimal amount, string paymentReference)
         {
-            var plan = await _planRepo.GetByIdAsync(request.PlanId);
-            if (plan == null || plan.IsActive != true)
-                throw new NotFoundException("Plan", request.PlanId.ToString());
+            var plan = await _planRepo.GetByIdAsync(planId)
+                ?? throw new NotFoundException("Plan", planId.ToString());
 
-            var existingSubscription = await _subscriptionRepo.GetByUserIdAsync(userId);
-            if (existingSubscription != null && existingSubscription.Status == SubscriptionStatusCodes.Active)
-                throw new ConflictException("User already has an active subscription.");
-
-            // #9 — Block re-subscribing when the current paid period hasn't ended yet.
-            //       Applies to Cancelled subscriptions that still have time remaining.
-            if (existingSubscription != null
-                && existingSubscription.Status != SubscriptionStatusCodes.Active
-                && existingSubscription.CurrentPeriodEnd.HasValue
-                && existingSubscription.CurrentPeriodEnd.Value > DateTime.UtcNow)
-                throw new ConflictException(
-                    $"Your current subscription period is still active until {existingSubscription.CurrentPeriodEnd.Value:yyyy-MM-dd}. " +
-                    $"You can re-subscribe after that date.");
-
-            // The selected plan is the source of truth; never accept client-supplied pricing.
-            var amount = plan.Price;
             var now = DateTime.UtcNow;
+            var existing = await _subscriptionRepo.GetBySocietyIdAsync(societyId);
+            var paidUntil = existing?.CurrentPeriodEnd;
+            var periodStart = paidUntil > now ? paidUntil.Value : now;
 
-            // Create or update subscription
-            Subscription subscription;
-            if (existingSubscription != null)
-            {
-                subscription = existingSubscription;
-                subscription.Status = SubscriptionStatusCodes.Active;
-                subscription.PlanId = request.PlanId;
-                subscription.SubscribedAmount = amount;
-                subscription.Currency = plan.Currency;
-                subscription.CurrentPeriodStart = now;
-                subscription.CurrentPeriodEnd = now.AddMonths(plan.DurationMonths);
-                subscription.UpdatedAt = now;
-                await _subscriptionRepo.UpdateAsync(subscription);
-            }
-            else
-            {
-                subscription = new Subscription
-                {
-                    Id = Guid.NewGuid(),
-                    UserId = userId,
-                    PlanId = request.PlanId,
-                    Status = SubscriptionStatusCodes.Active,
-                    SubscribedAmount = amount,
-                    Currency = plan.Currency,
-                    CurrentPeriodStart = now,
-                    CurrentPeriodEnd = now.AddMonths(plan.DurationMonths),
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-                await _subscriptionRepo.CreateAsync(subscription);
-            }
-
-            // Create invoice — the repository generates the invoice number atomically
-            // inside a pg_advisory_xact_lock, so concurrent subscriptions never clash.
-            var invoice = new Invoice
+            var subscription = existing ?? new Subscription
             {
                 Id = Guid.NewGuid(),
-                UserId = userId,
+                UserId = await _dbContext.users
+                    .Where(u => u.society_id == societyId && !u.is_deleted && u.role.code == RoleCodes.SocietyAdmin)
+                    .OrderBy(u => u.id)
+                    .Select(u => u.id)
+                    .FirstAsync(),
+                CreatedAt = now
+            };
+
+            var oldStatus = existing?.Status;
+            subscription.Status = SubscriptionStatusCodes.Active;
+            subscription.PlanId = plan.Id;
+            subscription.Plan = null;
+            subscription.SubscribedAmount = amount;
+            subscription.Currency = plan.Currency;
+            // Keep the original start while extending a running plan.
+            subscription.CurrentPeriodStart = periodStart > now ? existing!.CurrentPeriodStart : now;
+            subscription.CurrentPeriodEnd = periodStart.AddMonths(plan.DurationMonths);
+            subscription.CancelledAt = null;
+            subscription.UpdatedAt = now;
+
+            if (existing == null)
+                await _subscriptionRepo.CreateAsync(subscription);
+            else
+                await _subscriptionRepo.UpdateAsync(subscription);
+
+            await _invoiceRepo.CreateAsync(new Invoice
+            {
+                Id = Guid.NewGuid(),
+                UserId = subscription.UserId,
                 SubscriptionId = subscription.Id,
                 InvoiceType = PaymentTypeCodes.Subscription,
                 Amount = amount,
                 TotalAmount = amount,
                 Currency = plan.Currency,
-                Status = string.Equals(request.PaymentMethod, PaymentModeCodes.Razorpay, StringComparison.OrdinalIgnoreCase)
-                    ? InvoiceStatusCodes.Pending
-                    : InvoiceStatusCodes.Paid,
-                DueDate = DateOnly.FromDateTime(now.AddMonths(plan.DurationMonths)),
-                PaymentMethod = request.PaymentMethod,
-                PaymentReference = request.PaymentReference,
+                Status = InvoiceStatusCodes.Paid,
+                PeriodStart = DateOnly.FromDateTime(periodStart),
+                PeriodEnd = DateOnly.FromDateTime(subscription.CurrentPeriodEnd.Value),
+                DueDate = DateOnly.FromDateTime(now),
+                PaidDate = now,
+                PaymentMethod = PaymentModeCodes.Razorpay,
+                PaymentReference = paymentReference,
                 Description = $"Subscription to {plan.Name} plan"
-            };
-            await _invoiceRepo.CreateAsync(invoice);
-            // invoice.InvoiceNumber is set by the repository after CreateAsync.
+            });
 
-            // Create subscription event
             await _eventRepo.CreateAsync(new SubscriptionEvent
             {
                 Id = Guid.NewGuid(),
-                UserId = userId,
+                UserId = subscription.UserId,
                 SubscriptionId = subscription.Id,
                 EventType = "subscribed",
+                OldStatus = oldStatus,
                 NewStatus = SubscriptionStatusCodes.Active,
                 Amount = amount,
-                Metadata = $"{{\"plan_id\":\"{request.PlanId}\",\"payment_method\":\"{request.PaymentMethod}\"}}"
+                Metadata = $"{{\"plan_id\":\"{plan.Id}\"}}"
             });
 
-            _logger.LogInformation("User {UserId} subscribed to plan {PlanId} with payment method {PaymentMethod}", userId, request.PlanId, request.PaymentMethod);
-
-            return new SubscribeResponse
-            {
-                SubscriptionId = subscription.Id,
-                InvoiceId = invoice.Id,
-                Status = invoice.Status,
-                Amount = amount,
-                InvoiceNumber = invoice.InvoiceNumber,
-                PaymentUrl = string.Equals(request.PaymentMethod, PaymentModeCodes.Razorpay, StringComparison.OrdinalIgnoreCase)
-                    ? "https://api.razorpay.com/v1/payment_links"
-                    : null // Placeholder
-            };
+            _logger.LogInformation("Society {SocietyId} activated plan {PlanId} until {PeriodEnd}",
+                societyId, plan.Id, subscription.CurrentPeriodEnd);
         }
 
         /// <summary>
@@ -210,7 +182,7 @@ namespace SocietyLedger.Infrastructure.Services
         /// </summary>
         public async Task CancelSubscriptionAsync(long userId, CancelSubscriptionRequest request)
         {
-            var subscription = await _subscriptionRepo.GetByUserIdAsync(userId);
+            var subscription = await _subscriptionRepo.GetBySocietyIdAsync(await GetSocietyIdAsync(userId));
             if (subscription == null)
                 throw new NotFoundException("Subscription", userId.ToString());
 
@@ -243,11 +215,16 @@ namespace SocietyLedger.Infrastructure.Services
         }
 
         /// <summary>
-        /// Creates a 30-day trial subscription for a user, idempotent.
+        /// Creates a 30-day trial for the user's society. Does nothing if the society already
+        /// has, or ever had, a subscription — each society gets one trial.
         /// </summary>
         public async Task CreateTrialSubscriptionAsync(long userId, Guid? selectedPlanId = null)
         {
-            var existingSubscription = await _subscriptionRepo.GetByUserIdAsync(userId);
+            var societyId = await _societyRepo.GetSocietyIdByUserIdAsync(userId);
+            if (!societyId.HasValue)
+                return;
+
+            var existingSubscription = await _subscriptionRepo.GetBySocietyIdAsync(societyId.Value);
             if (existingSubscription != null)
                 return; // Already has a subscription
 
@@ -297,6 +274,10 @@ namespace SocietyLedger.Infrastructure.Services
 
             _logger.LogInformation("Created trial subscription for user {UserId}", userId);
         }
+
+        private async Task<long> GetSocietyIdAsync(long userId)
+            => await _societyRepo.GetSocietyIdByUserIdAsync(userId)
+               ?? throw new NotFoundException("Society", $"user {userId}");
 
         public async Task<(bool valid, string? message)> ValidateSubscriptionAsync(long userId)
         {

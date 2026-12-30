@@ -59,6 +59,10 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 invoice.InvoiceNumber = await GenerateNextInvoiceNumberAsync(now);
 
                 var efInvoice = invoice.ToEntity();
+                efInvoice.society_id = await _db.users
+                    .Where(u => u.id == invoice.UserId)
+                    .Select(u => u.society_id)
+                    .SingleAsync();
                 efInvoice.created_at = DateTime.UtcNow;
                 efInvoice.updated_at = DateTime.UtcNow;
                 _db.invoices.Add(efInvoice);
