@@ -3,9 +3,9 @@ using SocietyLedger.Application.DTOs.MaintenancePayment;
 
 namespace SocietyLedger.Application.Validators.MaintenancePayment
 {
-    public class CreateMaintenancePaymentRequestValidator : AbstractValidator<CreateMaintenancePaymentRequest>
+    public class MaintenancePaymentRequestValidator : AbstractValidator<MaintenancePaymentRequest>
     {
-        public CreateMaintenancePaymentRequestValidator()
+        public MaintenancePaymentRequestValidator()
         {
             RuleFor(x => x.FlatPublicId)
                 .NotEmpty().WithMessage("FlatPublicId is required.")

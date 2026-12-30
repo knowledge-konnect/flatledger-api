@@ -25,25 +25,6 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
     );
 
     /// <summary>
-    /// Records a new maintenance payment for a flat.
-    /// The amount is allocated to the outstanding bills (current month first).
-    /// Caller must supply an <c>Idempotency-Key</c> header.
-    /// </summary>
-    public record CreateMaintenancePaymentRequest(
-        Guid FlatPublicId,
-        decimal Amount,
-        DateTime PaymentDate,
-        string PaymentModeCode,
-        string? ReferenceNumber,
-        string? ReceiptUrl,
-        string? Notes,
-        IReadOnlyList<MaintenancePaymentAllocationRequest>? Allocations = null,
-        IReadOnlyList<MaintenancePaymentAdjustmentAllocationRequest>? OpeningBalanceAllocations = null,
-        decimal? AdvanceAmount = null,
-        string? Category = null
-    );
-
-    /// <summary>
     /// All fields are optional — only supplied fields are updated.
     /// </summary>
     public record UpdateMaintenancePaymentRequest(

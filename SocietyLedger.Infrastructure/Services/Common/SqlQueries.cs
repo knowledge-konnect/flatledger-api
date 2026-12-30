@@ -5,18 +5,7 @@ namespace SocietyLedger.Infrastructure.Services.Common
     /// </summary>
     public static class SqlQueries
     {
-        // ── Maintenance-payment allocation (current month first) ───────────────────────────
-
-        /// <summary>
-        /// Checks whether a maintenance payment with the given idempotency key already exists for this society.
-        /// Returns fast on duplicate submissions.
-        /// </summary>
-        public const string CheckMaintenancePaymentIdempotency = @"
-            SELECT id, flat_id, receipt_id
-            FROM   maintenance_payments
-            WHERE  society_id      = @SocietyId
-              AND  idempotency_key = @IdempotencyKey
-            LIMIT  1";
+        // ── Saving a payment ───────────────────────────
 
         /// <summary>
         /// Resolves a flat by its public UUID within the caller's society. FOR UPDATE acquires a row lock to serialise concurrent payment submissions.
@@ -62,7 +51,7 @@ namespace SocietyLedger.Infrastructure.Services.Common
               AND  society_id = @SocietyId";
 
         /// <summary>
-        /// Returns all bills with an outstanding balance for the given flat, ordered newest-period-first (current month first). FOR UPDATE locks each row to prevent concurrent allocations.
+        /// Returns all bills with an outstanding balance for the given flat, ordered oldest month first. FOR UPDATE locks each row to prevent concurrent allocations.
         /// </summary>
         public const string LockUnpaidBillsByFlat = @"
             SELECT b.id,
@@ -83,7 +72,6 @@ namespace SocietyLedger.Infrastructure.Services.Common
               AND  b.society_id = @SocietyId
               AND  b.is_deleted = FALSE
               AND  b.status_code <> 'cancelled'
-              AND  b.period <= @PaymentPeriod
               AND  b.amount > COALESCE((
                        SELECT SUM(mp.amount)
                        FROM maintenance_payments mp
@@ -142,16 +130,6 @@ namespace SocietyLedger.Infrastructure.Services.Common
             RETURNING id";
 
         /// <summary>
-        /// Updates the accumulated paid amount and derived status on a bill after each FIFO allocation step.
-        /// </summary>
-        public const string UpdateBillPayment = @"
-            UPDATE bills
-            SET    paid_amount = @PaidAmount,
-                   status_code = @StatusCode,
-                   updated_at  = @Now
-            WHERE  id = @BillId";
-
-        /// <summary>
         /// Loads all allocation rows associated with a given idempotency key. Used to reconstruct the response on duplicate (idempotent) submissions without re-running any write operations.
         /// </summary>
         public const string GetAllocationsByIdempotencyKey = @"
@@ -165,13 +143,14 @@ namespace SocietyLedger.Infrastructure.Services.Common
                    a.public_id                  AS adjustment_public_id,
                    mp.amount                    AS allocated_amount,
                    mp.notes                     AS notes,
-                   mp.outstanding_after_payment AS outstanding_after_payment
+                   mp.outstanding_after_payment AS outstanding_after_payment,
+                   mp.category::text            AS category,
+                   mp.is_deleted                AS is_deleted
             FROM   maintenance_payments mp
             LEFT JOIN bills       b ON b.id = mp.bill_id
             LEFT JOIN adjustments a ON a.id = mp.adjustment_id
             WHERE  mp.society_id      = @SocietyId
               AND  mp.idempotency_key = @IdempotencyKey
-              AND  mp.is_deleted = FALSE
             ORDER  BY mp.id";
 
         /// <summary>
@@ -303,7 +282,9 @@ namespace SocietyLedger.Infrastructure.Services.Common
                   AND  bill_id IS NULL AND adjustment_id IS NULL AND category = 'maintenance'
                 GROUP  BY flat_id
             )
-            SELECT f.flat_no                        AS FlatNo,
+            SELECT f.id                             AS FlatId,
+                   f.public_id                      AS FlatPublicId,
+                   f.flat_no                        AS FlatNo,
                    COALESCE(f.owner_name, 'Unknown') AS OwnerName,
                    f.contact_mobile                 AS ContactMobile,
                    COALESCE(b.total_billed, 0)      AS TotalBilled,
@@ -322,6 +303,9 @@ namespace SocietyLedger.Infrastructure.Services.Common
             LEFT JOIN advance a ON a.flat_id = f.id
             WHERE  f.society_id = @SocietyId AND f.is_deleted = FALSE
             ORDER  BY TotalOutstanding DESC, f.flat_no";
+
+        /// <summary>What one flat owes now, by the same rule as <see cref="MemberDues"/>.</summary>
+        public const string FlatBalance = "SELECT TotalOutstanding FROM (" + MemberDues + ") dues WHERE FlatId = @FlatId";
 
         // ── Maintenance Summary (4 focused, index-friendly queries) ──────────
 

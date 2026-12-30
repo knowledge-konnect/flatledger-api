@@ -84,9 +84,9 @@ public class MaintenancePaymentServiceTests
     }
 
     [Fact]
-    public void CreateMaintenancePaymentRequestValidator_AllowsMinimalIncomeCategories()
+    public void MaintenancePaymentRequestValidator_AllowsMinimalIncomeCategories()
     {
-        var validator = new CreateMaintenancePaymentRequestValidator();
+        var validator = new MaintenancePaymentRequestValidator();
 
         foreach (var category in new[]
                  {
@@ -96,7 +96,7 @@ public class MaintenancePaymentServiceTests
                      "other_income"
                  })
         {
-            var request = new CreateMaintenancePaymentRequest(
+            var request = new MaintenancePaymentRequest(
                 FlatPublicId: Guid.NewGuid(),
                 Amount: 100m,
                 PaymentDate: DateTime.UtcNow,
@@ -109,7 +109,7 @@ public class MaintenancePaymentServiceTests
             validator.Validate(request).IsValid.Should().BeTrue($"'{category}' should be accepted as an income category.");
         }
 
-        var legacyRequest = new CreateMaintenancePaymentRequest(
+        var legacyRequest = new MaintenancePaymentRequest(
             FlatPublicId: Guid.NewGuid(),
             Amount: 100m,
             PaymentDate: DateTime.UtcNow,
