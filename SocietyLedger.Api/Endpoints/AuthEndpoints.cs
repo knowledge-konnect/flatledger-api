@@ -39,6 +39,20 @@ namespace SocietyLedger.Api.Endpoints
             ctx.Response.Cookies.Append(RefreshTokenCookieName, refreshToken, options);
         }
 
+        // The mobile app has no cookies: it sends "X-Client: mobile", gets the refresh token in the
+        // response, keeps it in the phone's secure storage and sends it back as X-Refresh-Token.
+        private static bool IsMobile(HttpContext ctx) => ctx.Request.Headers["X-Client"] == "mobile";
+
+        // A cookie is never read for the mobile app, so a script on the website cannot turn it into a readable token.
+        private static string? ReadRefreshToken(HttpContext ctx) =>
+            IsMobile(ctx) ? ctx.Request.Headers["X-Refresh-Token"].ToString() : ctx.Request.Cookies[RefreshTokenCookieName];
+
+        private static void SendRefreshToken(HttpContext ctx, LoginResponse res, IWebHostEnvironment env)
+        {
+            if (IsMobile(ctx)) res.MobileRefreshToken = res.RefreshToken;
+            else SetRefreshTokenCookie(ctx, res.RefreshToken, res.RefreshTokenExpiresAt, env);
+        }
+
         /// <summary>
         /// Clears the refresh token cookie by overwriting it with an expired, empty value.
         /// Attributes must match <see cref="SetRefreshTokenCookie"/> (same Name + Path + SameSite + Secure)
@@ -70,8 +84,7 @@ namespace SocietyLedger.Api.Endpoints
                 {
                     var ip = ctx.GetClientIp();
                     var res = await authService.RegisterAsync(request, ip);
-                    // Deliver the refresh token as an httpOnly cookie; [JsonIgnore] keeps it out of the response body.
-                    SetRefreshTokenCookie(ctx, res.RefreshToken, res.RefreshTokenExpiresAt, env);
+                    SendRefreshToken(ctx, res, env);
                     return Results.Created("/auth/user", ApiResponse<RegisterResponse>.Success(res, "Account created successfully"));
                 })
             .AddEndpointFilter<FluentValidationFilter<RegisterRequest>>()
@@ -97,7 +110,7 @@ namespace SocietyLedger.Api.Endpoints
                 {
                     var ip = ctx.GetClientIp();
                     var res = await authService.LoginAsync(request, ip);
-                    SetRefreshTokenCookie(ctx, res.RefreshToken, res.RefreshTokenExpiresAt, env);
+                    SendRefreshToken(ctx, res, env);
                     return Results.Ok(ApiResponse<LoginResponse>.Success(res, "Logged in successfully"));
                 })
             .AddEndpointFilter<FluentValidationFilter<LoginRequest>>()
@@ -123,13 +136,11 @@ namespace SocietyLedger.Api.Endpoints
                 {
                     var ip = ctx.GetClientIp();
 
-                    // Check cookie presence safely (do not log token value).
-                    var cookiePresent = ctx.Request.Cookies.TryGetValue(RefreshTokenCookieName, out var refreshToken);
-                    Log.Debug("Refresh endpoint called. CookiePresent={Present} TraceId={TraceId} Ip={Ip}", cookiePresent, ctx.TraceIdentifier, ip);
+                    var refreshToken = ReadRefreshToken(ctx);
 
-                    if (!cookiePresent || string.IsNullOrWhiteSpace(refreshToken))
+                    if (string.IsNullOrWhiteSpace(refreshToken))
                     {
-                        Log.Warning("Refresh token cookie missing. TraceId={TraceId} Ip={Ip}", ctx.TraceIdentifier, ip);
+                        Log.Warning("Refresh token missing. TraceId={TraceId} Ip={Ip}", ctx.TraceIdentifier, ip);
                         var errorResponse = ErrorResponse.Create(ErrorCodes.INVALID_REQUEST, ErrorMessages.INVALID_TOKEN, ctx.TraceIdentifier);
                         return Results.Json(errorResponse, statusCode: 401);
                     }
@@ -149,8 +160,8 @@ namespace SocietyLedger.Api.Endpoints
                     try
                     {
                         var res = await authService.RefreshTokenAsync(refreshToken, ip);
-                        // Rotate: overwrite the cookie with the newly issued refresh token.
-                        SetRefreshTokenCookie(ctx, res.RefreshToken, res.RefreshTokenExpiresAt, env);
+                        // Rotate: the newly issued refresh token replaces the old one.
+                        SendRefreshToken(ctx, res, env);
                         Log.Information("Refresh token rotated successfully. TraceId={TraceId} User={User}", ctx.TraceIdentifier, res.UserPublicId);
                         return Results.Ok(ApiResponse<LoginResponse>.Success(res, "Token refreshed successfully"));
                     }
@@ -181,7 +192,7 @@ namespace SocietyLedger.Api.Endpoints
                 {
                     var ip = ctx.GetClientIp();
 
-                    var refreshToken = ctx.Request.Cookies[RefreshTokenCookieName];
+                    var refreshToken = ReadRefreshToken(ctx);
                     if (string.IsNullOrWhiteSpace(refreshToken))
                     {
                         var errorResponse = ErrorResponse.Create(ErrorCodes.INVALID_REQUEST, ErrorMessages.INVALID_REQUEST, ctx.TraceIdentifier);
@@ -264,7 +275,7 @@ namespace SocietyLedger.Api.Endpoints
                         return Results.Json(errorResponse, statusCode: 401);
                     }
 
-                    var res = await authService.ChangePasswordAsync(userId, request, ctx.Request.Cookies[RefreshTokenCookieName]);
+                    var res = await authService.ChangePasswordAsync(userId, request, ReadRefreshToken(ctx));
                     Log.Information("Password changed successfully for user {UserId}", userId);
                     return Results.Ok(ApiResponse<ChangePasswordResponse>.Success(res, "Password changed successfully"));
                 })

@@ -376,14 +376,14 @@ namespace SocietyLedger.Api.Endpoints
                 }
 
                 Log.Information("Bulk flat create completed: {SucceededCount} succeeded, {FailedCount} failed", succeeded.Count, failed.Count);
-                return Results.Ok(new BulkCreateFlatsResponse(succeeded, failed));
+                return Results.Ok(ApiResponse<BulkCreateFlatsResponse>.Success(new BulkCreateFlatsResponse(succeeded, failed), "Flats added"));
             })
             .AddEndpointFilter<FlatLimitFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
             .HasApiVersion(version_1_0)
             .WithName("BulkCreateFlats")
-            .Produces<BulkCreateFlatsResponse>(200)
+            .Produces<ApiResponse<BulkCreateFlatsResponse>>(200)
             .Produces<ErrorResponse>(400)
             .Produces<ErrorResponse>(401)
             .Produces<ErrorResponse>(403)
