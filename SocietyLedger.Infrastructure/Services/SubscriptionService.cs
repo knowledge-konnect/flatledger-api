@@ -14,6 +14,11 @@ namespace SocietyLedger.Infrastructure.Services
 {
     public class SubscriptionService : ISubscriptionService
     {
+        private const int TrialDays = 30;
+        // Launch offer: the first societies get a longer trial.
+        private const int LaunchTrialDays = 90;
+        private const int LaunchSocieties = 50;
+
         private readonly ISubscriptionRepository _subscriptionRepo;
         private readonly IPlanRepository _planRepo;
         private readonly IInvoiceRepository _invoiceRepo;
@@ -215,7 +220,7 @@ namespace SocietyLedger.Infrastructure.Services
         }
 
         /// <summary>
-        /// Creates a 30-day trial for the user's society. Does nothing if the society already
+        /// Creates a free trial for the user's society. Does nothing if the society already
         /// has, or ever had, a subscription — each society gets one trial.
         /// </summary>
         public async Task CreateTrialSubscriptionAsync(long userId, Guid? selectedPlanId = null)
@@ -243,7 +248,8 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new NotFoundException("Active plan", selectedPlanId?.ToString() ?? "default trial plan");
 
             var now = DateTime.UtcNow;
-            var trialEnd = now.AddDays(30);
+            var trialDays = await GetTrialDaysAsync();
+            var trialEnd = now.AddDays(trialDays);
 
             var subscription = new Subscription
             {
@@ -269,10 +275,20 @@ namespace SocietyLedger.Infrastructure.Services
                 SubscriptionId = subscription.Id,
                 EventType = "trial_started",
                 NewStatus = SubscriptionStatusCodes.Trial,
-                Metadata = $"{{\"trial_days\":30}}"
+                Metadata = $"{{\"trial_days\":{trialDays}}}"
             });
 
             _logger.LogInformation("Created trial subscription for user {UserId}", userId);
+        }
+
+        public async Task<int> GetTrialDaysAsync()
+            => await _subscriptionRepo.CountAsync() < LaunchSocieties ? LaunchTrialDays : TrialDays;
+
+        public async Task EnsurePlanFitsAsync(long societyId, int maxFlats)
+        {
+            var flats = await _societyRepo.CountActiveFlatsBySocietyAsync(societyId);
+            if (flats > maxFlats)
+                throw new ConflictException($"Your society has {flats} flats and this plan allows up to {maxFlats}. Please choose a bigger plan.");
         }
 
         private async Task<long> GetSocietyIdAsync(long userId)
@@ -332,9 +348,13 @@ namespace SocietyLedger.Infrastructure.Services
             if (!maxFlats.HasValue)
                 return (true, null);
 
+            // The trial is for every size, so it allows as many flats as the biggest plan.
+            if (subscription!.Status == SubscriptionStatusCodes.Trial)
+                maxFlats = (await _planRepo.GetActivePlansAsync()).Select(p => p.MaxFlats).Append(maxFlats.Value).Max();
+
             var currentCount = await _societyRepo.CountActiveFlatsBySocietyAsync(societyId.Value);
             if (currentCount + countToAdd > maxFlats.Value)
-                return (false, $"This plan supports up to {maxFlats.Value} flats.");
+                return (false, $"Your plan allows up to {maxFlats.Value} flats. For more, please contact us.");
 
             return (true, null);
         }

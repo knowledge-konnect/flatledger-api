@@ -27,11 +27,11 @@ namespace SocietyLedger.Api.Endpoints
                     Summary = "Get active plans",
                     Description = "Returns all active subscription plans available."
                 )]
-            async (IPlanService planService, HttpContext ctx) =>
+            async (IPlanService planService, ISubscriptionService subscriptionService) =>
                 {
                     var result = await planService.GetActivePlansAsync();
                     return Results.Ok(ApiResponse<ListPlansResponse>.Success(
-                        new ListPlansResponse { Plans = result.ToList() },
+                        new ListPlansResponse { Plans = result.ToList(), TrialDays = await subscriptionService.GetTrialDaysAsync() },
                         "Plans retrieved successfully"));
                 })
                 .WithApiVersionSet(versionSet)

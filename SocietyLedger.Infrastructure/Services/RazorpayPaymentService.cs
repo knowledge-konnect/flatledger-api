@@ -81,9 +81,12 @@ namespace SocietyLedger.Infrastructure.Services
             if (user == null)
                 throw new NotFoundException("User", userId.ToString());
 
+            await _subscriptionService.EnsurePlanFitsAsync(user.SocietyId, plan.MaxFlats);
+
             var existingPending = await _paymentRepo.GetPendingSubscriptionPaymentBySocietyIdAsync(user.SocietyId);
             if (existingPending != null
                 && ParsePlanIdFromReference(existingPending.Reference) == planId
+                && existingPending.Amount == plan.Price
                 && existingPending.CreatedAt >= DateTime.UtcNow - OrderExpiry)
             {
                 _logger.LogInformation("Reusing existing pending order {OrderId} for user {UserId}", existingPending.RazorpayOrderId, userId);
