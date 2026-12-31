@@ -48,6 +48,7 @@ namespace SocietyLedger.Api.Endpoints
                         country = society.Country,
                         pincode = society.Pincode,
                         onboardingDate = society.OnboardingDate,
+                        canChangeStartDate = !await societyRepository.HasStartedAsync(societyId),
                         createdAt = society.CreatedAt,
                         updatedAt = society.UpdatedAt
                     }, "Society retrieved successfully"));
