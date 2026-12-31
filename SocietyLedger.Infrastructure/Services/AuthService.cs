@@ -192,7 +192,8 @@ namespace SocietyLedger.Infrastructure.Services
                 Email = request.Email,
                 PasswordHash = _hasher.Hash(request.Password),
                 RoleId = role.Id,
-                IsActive = true
+                IsActive = true,
+                LastLogin = DateTime.UtcNow // signing up also logs in
             };
 
             await _userRepo.AddAsync(user);

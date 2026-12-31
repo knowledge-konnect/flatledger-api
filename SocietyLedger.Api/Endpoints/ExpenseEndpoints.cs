@@ -47,7 +47,6 @@ namespace SocietyLedger.Api.Endpoints
                     return Results.Created($"/expenses/{result.PublicId}", ApiResponse<ExpenseResponse>.Success(result, "Expense created successfully"));
                 })
             .AddEndpointFilter<FluentValidationFilter<CreateExpenseRequest>>()
-            .AddEndpointFilter<SubscriptionActiveFilter>()
             .AddEndpointFilter<ViewerForbiddenFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
@@ -220,7 +219,6 @@ namespace SocietyLedger.Api.Endpoints
                     return Results.Ok(ApiResponse<ExpenseResponse>.Success(result, "Expense updated successfully"));
                 })
             .AddEndpointFilter<FluentValidationFilter<UpdateExpenseRequest>>()
-            .AddEndpointFilter<SubscriptionActiveFilter>()
             .AddEndpointFilter<ViewerForbiddenFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)
@@ -245,7 +243,6 @@ namespace SocietyLedger.Api.Endpoints
                     await expenseService.DeleteExpenseAsync(publicId, userId);
                     return Results.Ok(ApiResponse<EmptyResponse>.Success(new EmptyResponse(), "Expense deleted successfully"));
                 })
-            .AddEndpointFilter<SubscriptionActiveFilter>()
             .AddEndpointFilter<ViewerForbiddenFilter>()
             .WithTags(groupName)
             .WithApiVersionSet(versionSet)

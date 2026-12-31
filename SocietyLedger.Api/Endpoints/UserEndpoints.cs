@@ -24,7 +24,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // GET /users - List users for authenticated user's society
             app.MapGet("/",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
                 [SwaggerOperation(
                     Summary = "Get Users",
                     Description = "Fetches list of users in the authenticated user's society. Admin only.")]
@@ -50,7 +50,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // GET /users/{publicId} - Get user by ID
             app.MapGet("/{publicId:guid}",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
                 [SwaggerOperation(
                     Summary = "Get User",
                     Description = "Fetches user details by public ID. Admin only. Society isolation enforced.")]
@@ -76,7 +76,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // POST /users - Create user
             app.MapPost("/",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
                 [SwaggerOperation(
                     Summary = "Create User",
                     Description = "Creates a new user in the authenticated user's society. Admin only. Admin must provide the initial password.")]
@@ -115,7 +115,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // PUT /users/{publicId} - Update user
             app.MapPut("/{publicId:guid}",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
                 [SwaggerOperation(
                     Summary = "Update User",
                     Description = "Updates user details. Admin only. Society isolation enforced.")]
@@ -154,7 +154,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // DELETE /users/{publicId} - Soft delete user
             app.MapDelete("/{publicId:guid}",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
                 [SwaggerOperation(
                     Summary = "Delete User",
                     Description = "Soft deletes a user (sets is_active = false). Admin only. Society isolation enforced.")]

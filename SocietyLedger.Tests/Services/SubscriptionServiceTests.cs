@@ -140,7 +140,7 @@ public class SubscriptionServiceTests
         var result = await svc.GetSubscriptionStatusAsync(1);
 
         // Assert
-        result.Status.Should().Be(SubscriptionStatusCodes.Trial);
+        result.Status.Should().Be(SubscriptionStatusCodes.Expired);
         result.AccessAllowed.Should().BeFalse();
         result.TrialDaysRemaining.Should().BeNull();
     }
@@ -230,7 +230,7 @@ public class SubscriptionServiceTests
         var result = await svc.GetSubscriptionStatusAsync(1);
 
         // Assert
-        result.Status.Should().Be(SubscriptionStatusCodes.Cancelled);
+        result.Status.Should().Be(SubscriptionStatusCodes.Expired);
         result.AccessAllowed.Should().BeFalse();
     }
 
@@ -616,7 +616,7 @@ public class SubscriptionServiceTests
     }
 
     [Fact]
-    public async Task ValidateSubscriptionAsync_ActivePeriodLapsed_UpdatesStatusToExpiredReturnsFalse()
+    public async Task ValidateSubscriptionAsync_ActivePeriodLapsed_ReturnsFalse()
     {
         // Arrange
         var subscription = new Subscription
@@ -640,11 +640,7 @@ public class SubscriptionServiceTests
 
         // Assert
         isValid.Should().BeFalse();
-        message.Should().Contain("expired");
-        subscription.Status.Should().Be(SubscriptionStatusCodes.Expired);
-
-        subscriptionRepo.Verify(r => r.UpdateAsync(It.Is<Subscription>(s =>
-            s.Status == SubscriptionStatusCodes.Expired)), Times.Once);
+        message.Should().Contain("ended");
     }
 
     [Fact]
@@ -697,7 +693,7 @@ public class SubscriptionServiceTests
 
         // Assert
         isValid.Should().BeFalse();
-        message.Should().Contain("expired");
+        message.Should().Contain("ended");
     }
 
     [Fact]

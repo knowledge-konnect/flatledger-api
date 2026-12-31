@@ -61,6 +61,7 @@ namespace SocietyLedger.Shared
         // Authorization
         public const string FORBIDDEN = "FORBIDDEN";
         public const string INSUFFICIENT_PERMISSIONS = "INSUFFICIENT_PERMISSIONS";
+        public const string PLAN_ENDED = "PLAN_ENDED";
 
         // User & Account
         public const string USER_NOT_FOUND = "USER_NOT_FOUND";
