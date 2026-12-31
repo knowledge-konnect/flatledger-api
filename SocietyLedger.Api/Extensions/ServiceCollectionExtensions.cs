@@ -32,6 +32,7 @@ namespace SocietyLedger.Api.Extensions
             services.AddScoped<IFlatService, FlatService>();
             services.AddScoped<IUserService, UserService>();
             services.AddScoped<ISocietyService, SocietyService>();
+            services.AddScoped<IAccountDeletionService, AccountDeletionService>();
             services.AddScoped<ISubscriptionService, SubscriptionService>();
             services.AddScoped<IInvoiceService, InvoiceService>();
             services.AddScoped<IPlanService, PlanService>();

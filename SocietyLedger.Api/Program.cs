@@ -261,6 +261,7 @@ builder.Services.AddSharedServices();
 // ----------------------------
 builder.Services.AddHostedService<MonthlyBillGenerationService>();
 builder.Services.AddHostedService<TrialExpirationService>();
+builder.Services.AddHostedService<AccountDeletionJob>();
 
 // ----------------------------
 // Forwarded headers — trust Render's SSL-terminating load balancer so that

@@ -11,8 +11,11 @@ public static class BillingPeriodPolicy
         TimeZoneInfo.ConvertTime(instant, IndiaTimeZone).ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
     /// <summary>Today's date in India. The server clock is UTC, which is 5½ hours behind.</summary>
-    public static DateOnly Today() =>
-        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, IndiaTimeZone).DateTime);
+    public static DateOnly Today() => DateOf(DateTime.UtcNow);
+
+    /// <summary>The date in India at this UTC time.</summary>
+    public static DateOnly DateOf(DateTime utc) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), IndiaTimeZone));
 
     public static string GetCurrentPeriod() => GetPeriod(DateTimeOffset.UtcNow);
 
