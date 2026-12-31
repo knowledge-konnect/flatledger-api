@@ -83,7 +83,7 @@ namespace SocietyLedger.Api.Endpoints
             async ([FromBody] RegisterRequest request, IAuthService authService, HttpContext ctx, IWebHostEnvironment env) =>
                 {
                     var ip = ctx.GetClientIp();
-                    var res = await authService.RegisterAsync(request, ip);
+                    var res = await authService.RegisterAsync(request, ip, IsMobile(ctx));
                     SendRefreshToken(ctx, res, env);
                     return Results.Created("/auth/user", ApiResponse<RegisterResponse>.Success(res, "Account created successfully"));
                 })
@@ -109,7 +109,7 @@ namespace SocietyLedger.Api.Endpoints
             async ([FromBody] LoginRequest request, IAuthService authService, HttpContext ctx, IWebHostEnvironment env) =>
                 {
                     var ip = ctx.GetClientIp();
-                    var res = await authService.LoginAsync(request, ip);
+                    var res = await authService.LoginAsync(request, ip, IsMobile(ctx));
                     SendRefreshToken(ctx, res, env);
                     return Results.Ok(ApiResponse<LoginResponse>.Success(res, "Logged in successfully"));
                 })
@@ -159,7 +159,7 @@ namespace SocietyLedger.Api.Endpoints
 
                     try
                     {
-                        var res = await authService.RefreshTokenAsync(refreshToken, ip);
+                        var res = await authService.RefreshTokenAsync(refreshToken, ip, IsMobile(ctx));
                         // Rotate: the newly issued refresh token replaces the old one.
                         SendRefreshToken(ctx, res, env);
                         Log.Information("Refresh token rotated successfully. TraceId={TraceId} User={User}", ctx.TraceIdentifier, res.UserPublicId);

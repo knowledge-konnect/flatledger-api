@@ -378,8 +378,8 @@ namespace SocietyLedger.Infrastructure.Services.Common
                    COALESCE(b.amount, 0)             AS Billed,
                    COALESCE(b.paid, 0)               AS Paid,
                    COALESCE(o.amount, 0) + COALESCE(b.earlier_due, 0) AS OldDues,
-                   GREATEST(COALESCE(o.amount, 0) + COALESCE(b.earlier_due, 0) + COALESCE(b.amount, 0)
-                       - COALESCE(b.paid, 0) - COALESCE(a.amount, 0), 0) AS ToPay,
+                   COALESCE(o.amount, 0) + COALESCE(b.earlier_due, 0) + COALESCE(b.amount, 0)
+                       - COALESCE(b.paid, 0) - COALESCE(a.amount, 0) AS ToPay,
                    l.receipt_id                      AS LastReceiptId,
                    l.payment_date                    AS LastPaidOn
             FROM   flats f
