@@ -76,7 +76,7 @@ namespace SocietyLedger.Infrastructure.Services
         /// Uses <c>ExecuteUpdateAsync</c> to update <c>last_login</c> without a tracked SELECT, which
         /// avoids a round-trip inside a transaction and prevents pgBouncer connection timeouts.
         /// </summary>
-        public async Task<LoginResponse> LoginAsync(LoginRequest request, string ipAddress)
+        public async Task<LoginResponse> LoginAsync(LoginRequest request, string ipAddress, bool isMobile = false)
         {
             if (request == null)
                 throw new ArgumentNullException(nameof(request));
@@ -109,7 +109,7 @@ namespace SocietyLedger.Infrastructure.Services
                 RoleCode: userRole.Code,
                 RoleDisplayName: userRole.DisplayName);
             var accessToken = _tokenService.GenerateAccessToken(tokenClaims, out var accessExpires);
-            var refreshPair = _tokenService.GenerateRefreshToken();
+            var refreshPair = NewRefreshToken(isMobile);
 
             var refreshEntity = new refresh_token
             {
@@ -160,7 +160,7 @@ namespace SocietyLedger.Infrastructure.Services
         /// Creates a new Society + SocietyAdmin user inside a single transaction, then issues tokens.
         /// Trial subscription creation is best-effort — a failure here does not roll back registration.
         /// </summary>
-        public async Task<RegisterResponse> RegisterAsync(RegisterRequest request, string ipAddress)
+        public async Task<RegisterResponse> RegisterAsync(RegisterRequest request, string ipAddress, bool isMobile = false)
         {
             if (request == null)
                 throw new ArgumentNullException(nameof(request));
@@ -208,7 +208,7 @@ namespace SocietyLedger.Infrastructure.Services
                 RoleCode: role.Code,
                 RoleDisplayName: role.DisplayName);
             var accessToken = _tokenService.GenerateAccessToken(tokenClaimsReg, out var accessExpires);
-            var refreshPair = _tokenService.GenerateRefreshToken();
+            var refreshPair = NewRefreshToken(isMobile);
 
             var refreshEntity = new refresh_token
             {
@@ -258,7 +258,7 @@ namespace SocietyLedger.Infrastructure.Services
         /// <summary>
         /// Rotates the refresh token: revokes the old one and issues a new pair inside a transaction.
         /// </summary>
-        public async Task<LoginResponse> RefreshTokenAsync(string token, string ipAddress)
+        public async Task<LoginResponse> RefreshTokenAsync(string token, string ipAddress, bool isMobile = false)
         {
             var hashed = _tokenService.HashToken(token);
 
@@ -274,7 +274,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (rt.user is null || rt.user.is_deleted || !rt.user.is_active)
                 throw new AuthenticationException("This login is no longer active.");
 
-            var newPair = _tokenService.GenerateRefreshToken();
+            var newPair = NewRefreshToken(isMobile);
 
             var newRt = new refresh_token
             {
@@ -338,6 +338,13 @@ namespace SocietyLedger.Infrastructure.Services
                 SocietyName = rt.user?.society?.name ?? string.Empty,
                 ForcePasswordChange = rt.user?.force_password_change ?? false
             };
+        }
+
+        // A secretary may open the mobile app only once or twice a month, so its login lasts longer than the website's.
+        private RefreshTokenPair NewRefreshToken(bool isMobile)
+        {
+            var pair = _tokenService.GenerateRefreshToken();
+            return isMobile ? pair with { ExpiresAt = DateTime.UtcNow.AddDays(60) } : pair;
         }
 
         // On a weak connection our answer can get lost, and the app asks again with the token it still has.

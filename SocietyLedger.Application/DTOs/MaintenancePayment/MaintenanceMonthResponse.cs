@@ -27,7 +27,7 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         /// <summary>Owed from before this month.</summary>
         public decimal OldDues { get; init; }
 
-        /// <summary>Everything owed up to this month: old dues + rest of the bill − unused advance.</summary>
+        /// <summary>Everything owed up to this month: old dues + rest of the bill − unused advance. Below 0 is an advance.</summary>
         public decimal ToPay { get; init; }
 
         /// <summary>"paid" means nothing is owed up to this month, old dues included.</summary>
