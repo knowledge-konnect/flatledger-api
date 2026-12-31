@@ -153,6 +153,24 @@ namespace SocietyLedger.Infrastructure.Services.Common
               AND  mp.idempotency_key = @IdempotencyKey
             ORDER  BY mp.id";
 
+        /// <summary>True when this flat already has a payment of the same total on the same day.</summary>
+        public const string SamePaymentExists = @"
+            SELECT EXISTS (
+                SELECT 1
+                FROM   maintenance_payments
+                WHERE  society_id = @SocietyId AND flat_id = @FlatId AND category = 'maintenance'
+                  AND  is_deleted = FALSE AND reversed_at IS NULL
+                  AND  (payment_date AT TIME ZONE 'UTC')::date = CAST(@Date AS date)
+                GROUP  BY receipt_id
+                HAVING SUM(amount) = @Amount)";
+
+        public const string ReferenceExists = @"
+            SELECT EXISTS (
+                SELECT 1
+                FROM   maintenance_payments
+                WHERE  society_id = @SocietyId AND is_deleted = FALSE AND reversed_at IS NULL
+                  AND  LOWER(TRIM(reference_number)) = LOWER(@Reference))";
+
         /// <summary>
         /// Stamps outstanding_after_payment on every row that shares the same idempotency key.
         /// Executed once after all FIFO allocation inserts, before the transaction commits.

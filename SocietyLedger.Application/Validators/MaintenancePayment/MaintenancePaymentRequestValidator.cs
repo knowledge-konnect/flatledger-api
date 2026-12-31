@@ -13,7 +13,8 @@ namespace SocietyLedger.Application.Validators.MaintenancePayment
                 .When(x => string.IsNullOrEmpty(x.Category) || x.Category == "maintenance");
 
             RuleFor(x => x.Amount)
-                .GreaterThan(0).WithMessage("Amount must be greater than 0.");
+                .GreaterThan(0).WithMessage("Amount must be greater than 0.")
+                .Money();
 
             RuleFor(x => x.PaymentDate)
                 .NotEmpty().WithMessage("Payment date is required.")
@@ -23,7 +24,7 @@ namespace SocietyLedger.Application.Validators.MaintenancePayment
                     .WithMessage("Payment date cannot be in the future.");
 
             RuleFor(x => x.PaymentModeCode)
-                .NotEmpty().WithMessage("Payment mode code is required.")
+                .NotEmpty().WithMessage("Choose how it was paid.")
                 .MaximumLength(50).WithMessage("Payment mode code cannot exceed 50 characters.");
 
             RuleFor(x => x.ReferenceNumber)
@@ -35,7 +36,7 @@ namespace SocietyLedger.Application.Validators.MaintenancePayment
                 .When(x => !string.IsNullOrEmpty(x.ReceiptUrl));
 
             RuleFor(x => x.Notes)
-                .MaximumLength(1000).WithMessage("Notes cannot exceed 1000 characters.")
+                .MaximumLength(500).WithMessage("Notes cannot exceed 500 characters.")
                 .When(x => !string.IsNullOrEmpty(x.Notes));
 
             RuleFor(x => x.Category)

@@ -113,6 +113,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 public_id = src.PublicId == Guid.Empty ? Guid.NewGuid() : src.PublicId,
                 name = src.Name,
                 address = src.Address,
+                onboarding_date = src.OnboardingDate,
                 //is_active = src.IsActive,
                 created_at = src.CreatedAt,
                 updated_at = src.UpdatedAt

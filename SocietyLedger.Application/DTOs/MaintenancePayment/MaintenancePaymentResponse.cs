@@ -22,7 +22,8 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         IReadOnlyList<MaintenancePaymentAllocationRequest>? Allocations = null,
         IReadOnlyList<MaintenancePaymentAdjustmentAllocationRequest>? OpeningBalanceAllocations = null,
         decimal? AdvanceAmount = null,
-        string? Category = null
+        string? Category = null,
+        bool AllowDuplicate = false
     );
 
     /// <summary>

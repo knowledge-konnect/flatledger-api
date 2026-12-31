@@ -20,7 +20,8 @@ namespace SocietyLedger.Application.Validators.Expense
                 .MaximumLength(50).WithMessage("Category code cannot exceed 50 characters.");
 
             RuleFor(x => x.Amount)
-                .GreaterThan(0).WithMessage("Amount must be greater than 0.");
+                .GreaterThan(0).WithMessage("Amount must be greater than 0.")
+                .Money();
 
             RuleFor(x => x.Vendor)
                 .MaximumLength(200).WithMessage("Vendor name cannot exceed 200 characters.")

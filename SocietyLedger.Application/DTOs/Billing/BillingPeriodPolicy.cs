@@ -23,17 +23,19 @@ public static class BillingPeriodPolicy
         IsValid(period) && string.CompareOrdinal(period, GetPeriod(instant)) <= 0;
 
     /// <summary>
-    /// Returns true when a billing period is not before the society's financial
-    /// start month and is not in the future.  The onboarding date is compared at
-    /// month granularity because bills are monthly records.
+    /// The first month with bills. A society that starts on the 1st bills that month;
+    /// one that starts later enters that month's unpaid amounts as old dues instead.
     /// </summary>
+    public static string FirstPeriod(DateOnly startDate) =>
+        (startDate.Day == 1 ? startDate : startDate.AddMonths(1)).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+
+    /// <summary>Returns true when bills may be made for this month: from the first billed month up to now.</summary>
     public static bool IsAllowed(string period, DateTimeOffset instant, DateOnly onboardingDate)
     {
         if (!IsAllowed(period, instant))
             return false;
 
-        var onboardingPeriod = onboardingDate.ToString("yyyy-MM", CultureInfo.InvariantCulture);
-        return string.CompareOrdinal(period, onboardingPeriod) >= 0;
+        return string.CompareOrdinal(period, FirstPeriod(onboardingDate)) >= 0;
     }
 
     private static TimeZoneInfo ResolveIndiaTimeZone()

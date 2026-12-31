@@ -59,6 +59,7 @@ namespace SocietyLedger.Infrastructure.Services
 
             var societyId = await _userContext.GetSocietyIdAsync(userId);
             await CheckNotBeforeOnboardingAsync(societyId, request.PaymentDate);
+            SocietyAccounts.CheckStarted(await _db.HasStartedAsync(societyId));
 
             var category = string.IsNullOrWhiteSpace(request.Category) ? Maintenance : request.Category.Trim().ToLowerInvariant();
             var key = string.IsNullOrWhiteSpace(request.IdempotencyKey) ? Guid.NewGuid().ToString() : request.IdempotencyKey;
@@ -73,6 +74,9 @@ namespace SocietyLedger.Infrastructure.Services
                 var alreadySaved = await FindSavedPaymentAsync(conn, tx, request, societyId, flat?.id, key);
                 if (alreadySaved != null)
                     return alreadySaved;
+
+                if (!request.AllowDuplicate)
+                    await CheckNotAddedBeforeAsync(conn, tx, request, societyId, flat?.id, category);
 
                 var parts = category != Maintenance ? [new PaymentPart(request.Amount, request.Notes)]
                     : HasOwnSplit(request) ? await UseRequestedSplitAsync(conn, tx, request, societyId, flat!.id)
@@ -143,6 +147,20 @@ namespace SocietyLedger.Infrastructure.Services
             return await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
                 new { FlatPublicId = flatPublicId, SocietyId = societyId })
                 ?? throw new NotFoundException("Flat not found or does not belong to society.");
+        }
+
+        /// <summary>Asks before saving what looks like the same payment again. The user can still save it with AllowDuplicate.</summary>
+        private async Task CheckNotAddedBeforeAsync(
+            NpgsqlConnection conn, NpgsqlTransaction tx, MaintenancePaymentRequest request, long societyId, long? flatId, string category)
+        {
+            if (category == Maintenance && await _dapper.QueryFirstOrDefaultAsync<bool>(conn, tx, SqlQueries.SamePaymentExists,
+                    new { SocietyId = societyId, FlatId = flatId, request.Amount, Date = request.PaymentDate.Date }))
+                throw new PossibleDuplicateException("The same amount is already added for this flat on this date.");
+
+            if (!string.IsNullOrWhiteSpace(request.ReferenceNumber)
+                && await _dapper.QueryFirstOrDefaultAsync<bool>(conn, tx, SqlQueries.ReferenceExists,
+                    new { SocietyId = societyId, Reference = request.ReferenceNumber.Trim() }))
+                throw new PossibleDuplicateException("This reference number is already used in another payment.");
         }
 
         private static bool HasOwnSplit(MaintenancePaymentRequest request)
@@ -562,9 +580,7 @@ namespace SocietyLedger.Infrastructure.Services
                 ?? throw new NotFoundException("Society", societyId.ToString());
 
             var date = DateOnly.FromDateTime(paymentDate);
-            if (date < onboardingDate)
-                throw new ValidationException(
-                    $"Payment date ({date:yyyy-MM-dd}) cannot be earlier than the society onboarding date ({onboardingDate:yyyy-MM-dd}).");
+            SocietyAccounts.CheckDate(date, onboardingDate);
         }
 
         // ── Dapper-only projection types (not tracked by EF Core) ──────────

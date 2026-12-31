@@ -42,7 +42,7 @@ namespace SocietyLedger.Api.Filters
 
             var response = ErrorResponse.CreateWithFields(
                 ErrorCodes.VALIDATION_FAILED,
-                ErrorMessages.VALIDATION_FAILED,
+                validationResult.Errors[0].ErrorMessage, // shown as it is by the website and the mobile app
                 fieldErrors,
                 context.HttpContext.TraceIdentifier
             );

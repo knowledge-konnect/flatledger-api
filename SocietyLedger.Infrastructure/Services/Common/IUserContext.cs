@@ -23,5 +23,8 @@ namespace SocietyLedger.Infrastructure.Services.Common
         /// <param name="userId">The user ID</param>
         /// <returns>The society ID</returns>
         Task<long> GetSocietyIdAsync(long userId);
+
+        /// <summary>Drops the cached user, so a role change or removal works at once.</summary>
+        void Forget(long userId);
     }
 }

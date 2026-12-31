@@ -27,7 +27,8 @@ public sealed class BillingPeriodPolicyTests
 
     [Theory]
     [InlineData("2026-01", "2026-02-15", false)]
-    [InlineData("2026-02", "2026-02-15", true)]
+    [InlineData("2026-02", "2026-02-15", false)] // starts mid-month, so the first bill is for March
+    [InlineData("2026-02", "2026-02-01", true)]
     [InlineData("2026-03", "2026-02-15", false)]
     public void AllowedPeriod_RespectsOnboardingMonth(string period, string onboardingDate, bool expected)
     {

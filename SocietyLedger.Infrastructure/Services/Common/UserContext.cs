@@ -44,5 +44,7 @@ namespace SocietyLedger.Infrastructure.Services.Common
             var (_, societyId) = await GetUserContextAsync(userId);
             return societyId;
         }
+
+        public void Forget(long userId) => _cache.Remove($"userctx_{userId}");
     }
 }

@@ -17,9 +17,9 @@ namespace SocietyLedger.Application.Validators.Flat
                 .WithMessage("PublicId is required for updating a flat.");
 
             RuleFor(x => x.FlatNo)
-                .MaximumLength(50)
-                .When(x => !string.IsNullOrWhiteSpace(x.FlatNo))
-                .WithMessage("Flat number cannot exceed 50 characters.");
+                .NotEmpty().WithMessage("Flat number is required.")
+                .MaximumLength(50).WithMessage("Flat number cannot exceed 50 characters.")
+                .When(x => x.FlatNo != null);
 
             RuleFor(x => x.OwnerName)
                 .MaximumLength(100)
@@ -27,12 +27,12 @@ namespace SocietyLedger.Application.Validators.Flat
                 .WithMessage("Owner name cannot exceed 100 characters.");
 
             RuleFor(x => x.ContactMobile)
-                .Matches(@"^[0-9]{10}$")
+                .Mobile()
                 .When(x => !string.IsNullOrWhiteSpace(x.ContactMobile))
-                .WithMessage("Contact mobile must be a valid 10-digit number.");
+                .WithMessage("Enter a valid 10-digit mobile number.");
 
             RuleFor(x => x.ContactEmail)
-                .EmailAddress()
+                .Email()
                 .When(x => !string.IsNullOrWhiteSpace(x.ContactEmail))
                 .WithMessage("Contact email must be valid.");
 
@@ -42,19 +42,19 @@ namespace SocietyLedger.Application.Validators.Flat
                 .WithMessage("Tenant name cannot exceed 100 characters.");
 
             RuleFor(x => x.TenantMobile)
-                .Matches(@"^[0-9]{10}$")
+                .Mobile()
                 .When(x => !string.IsNullOrWhiteSpace(x.TenantMobile))
-                .WithMessage("Tenant mobile must be a valid 10-digit number.");
+                .WithMessage("Enter a valid 10-digit mobile number.");
 
             RuleFor(x => x.TenantEmail)
-                .EmailAddress()
+                .Email()
                 .When(x => !string.IsNullOrWhiteSpace(x.TenantEmail))
                 .WithMessage("Tenant email must be valid.");
 
             RuleFor(x => x.MaintenanceAmount)
-                .GreaterThanOrEqualTo(0)
-                .When(x => x.MaintenanceAmount.HasValue)
-                .WithMessage("Maintenance amount cannot be negative.");
+                .GreaterThanOrEqualTo(0).WithMessage("Maintenance amount cannot be negative.")
+                .Money()
+                .When(x => x.MaintenanceAmount.HasValue);
 
             RuleFor(x => x.StatusCode)
                .MaximumLength(20)

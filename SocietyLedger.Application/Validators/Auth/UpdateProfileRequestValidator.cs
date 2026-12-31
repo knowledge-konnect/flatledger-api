@@ -9,9 +9,9 @@ namespace SocietyLedger.Application.Validators.Auth
         {
             // Mobile is optional; only validate if provided
             RuleFor(x => x.Mobile)
-                .Matches(@"^[0-9]{10}$")
+                .Mobile()
                 .When(x => !string.IsNullOrWhiteSpace(x.Mobile))
-                .WithMessage("Mobile must be exactly 10 digits and numeric only.");
+                .WithMessage("Enter a valid 10-digit mobile number.");
         }
     }
 }

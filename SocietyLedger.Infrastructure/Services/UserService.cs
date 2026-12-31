@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using SocietyLedger.Infrastructure.Services.Common;
 using Microsoft.Extensions.Logging;
 using SocietyLedger.Application.DTOs;
 using SocietyLedger.Application.DTOs.Auth;
@@ -20,19 +21,22 @@ namespace SocietyLedger.Infrastructure.Services
         private readonly PasswordHasher _hasher;
         private readonly ILogger<UserService> _logger;
         private readonly AppDbContext _db;
+        private readonly IUserContext _userContext;
 
         public UserService(
             IUserRepository userRepo,
             IRoleRepository roleRepo,
             PasswordHasher hasher,
             ILogger<UserService> logger,
-            AppDbContext db)
+            AppDbContext db,
+            IUserContext userContext)
         {
             _userRepo = userRepo;
             _roleRepo = roleRepo;
             _hasher = hasher;
             _logger = logger;
             _db = db;
+            _userContext = userContext;
         }
 
         /// <summary>
@@ -391,6 +395,7 @@ namespace SocietyLedger.Infrastructure.Services
             {
                 await _userRepo.UpdateAsync(user);
                 await _userRepo.SaveChangesAsync();
+                _userContext.Forget(user.Id);
             }
             catch (DbUpdateException ex) when (ex.IsUniqueConstraintViolation())
             {
@@ -436,6 +441,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (deleted)
             {
                 await _userRepo.SaveChangesAsync();
+                _userContext.Forget(user.Id);
                 _logger.LogInformation("User {PublicId} soft deleted in society {SocietyId}", publicId, societyId);
             }
         }
@@ -462,11 +468,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (string.IsNullOrWhiteSpace(mobile))
                 return null;
 
-            var digits = new string(mobile.Where(char.IsDigit).ToArray());
-            if (digits.Length == 12 && digits.StartsWith("91", StringComparison.Ordinal))
-                digits = digits[2..];
-
-            return digits;
+            return MobileNumber.Clean(mobile);
         }
 
         private static bool AreSameEmail(string? left, string? right)

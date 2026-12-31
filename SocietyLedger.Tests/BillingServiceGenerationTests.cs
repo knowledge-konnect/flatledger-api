@@ -28,7 +28,8 @@ public sealed class BillingServiceGenerationTests
             name = "Test Society",
             currency = "INR",
             default_maintenance_cycle = "monthly",
-            onboarding_date = DateOnly.FromDateTime(DateTime.UtcNow)
+            onboarding_date = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-1),
+            opening_balance_confirmed_none = true
         });
         db.flats.AddRange(
             NewFlat(1, "A-1", 125m),
@@ -67,5 +68,6 @@ public sealed class BillingServiceGenerationTests
     {
         public Task<(User User, long SocietyId)> GetUserContextAsync(long userId) => throw new NotSupportedException();
         public Task<long> GetSocietyIdAsync(long userId) => Task.FromResult(10L);
+        public void Forget(long userId) { }
     }
 }

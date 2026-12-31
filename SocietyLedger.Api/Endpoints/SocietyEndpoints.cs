@@ -1,4 +1,6 @@
 using Asp.Versioning;
+using SocietyLedger.Application.DTOs;
+using SocietyLedger.Application.DTOs.Society;
 using Asp.Versioning.Builder;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -46,6 +48,7 @@ namespace SocietyLedger.Api.Endpoints
                         country = society.Country,
                         pincode = society.Pincode,
                         onboardingDate = society.OnboardingDate,
+                        canChangeStartDate = !await societyRepository.HasStartedAsync(societyId),
                         createdAt = society.CreatedAt,
                         updatedAt = society.UpdatedAt
                     }, "Society retrieved successfully"));
@@ -78,7 +81,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // PUT /societies/{societyPublicId} — profile update used by Settings.
             app.MapPut("/{societyPublicId:guid}", [Authorize]
-                async (Guid societyPublicId, [FromBody] UpdateSocietyProfileRequest request,
+                async (Guid societyPublicId, [FromBody] UpdateSocietyRequest request,
                     ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
                 {
                     if (ctx.GetUserRoleCode() == RoleCodes.Viewer)
@@ -102,8 +105,21 @@ namespace SocietyLedger.Api.Endpoints
                     }
                     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
                 })
+                .AddEndpointFilter<FluentValidationFilter<UpdateSocietyRequest>>()
                 .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
                 .WithName("UpdateSociety").Produces<ApiResponse<object>>(200).Produces(400).Produces(403).Produces(404);
+
+            // PUT /societies/{societyPublicId}/start-date — asked once during setup.
+            app.MapPut("/{societyPublicId:guid}/start-date", [Authorize]
+                async (Guid societyPublicId, [FromBody] SetStartDateRequest request, ISocietyService societyService, HttpContext ctx) =>
+                {
+                    await societyService.SetStartDateAsync(societyPublicId, request.StartDate, ctx.GetUserId());
+                    return Results.Ok(ApiResponse<EmptyResponse>.Success(null, "Start date saved"));
+                })
+                .AddEndpointFilter<ViewerForbiddenFilter>()
+                .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
+                .WithName("SetSocietyStartDate").Produces<ApiResponse<EmptyResponse>>(200)
+                .Produces<ErrorResponse>(400).Produces<ErrorResponse>(403).Produces<ErrorResponse>(409);
 
             // GET /societies/{societyPublicId}/maintenance-config
             app.MapGet("/{societyPublicId:guid}/maintenance-config",
@@ -181,6 +197,4 @@ namespace SocietyLedger.Api.Endpoints
         }
     }
 
-    public sealed record UpdateSocietyProfileRequest(string Name, string? Address = null, string? City = null,
-        string? State = null, string? Country = null, string? Pincode = null);
 }

@@ -19,6 +19,9 @@ namespace SocietyLedger.Application.DTOs.Flat
         public decimal? MaintenanceAmount { get; set; }
         public string? StatusCode { get; set; }
 
+        /// <summary>For a flat added after the opening balance: old dues, or advance when less than 0.</summary>
+        public decimal? OldDues { get; set; }
+
         [JsonConstructor]
         public CreateFlatDto(
             string flatNo,

@@ -1,4 +1,6 @@
 using Asp.Versioning;
+using SocietyLedger.Domain.Exceptions;
+using SocietyLedger.Application.DTOs.Billing;
 using Asp.Versioning.Builder;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -50,7 +52,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
 
             app.MapPost("/confirm-none", [Authorize]
-            async (IOpeningBalanceService openingBalanceService, IUserRepository userRepository, HttpContext ctx) =>
+            async (IOpeningBalanceService openingBalanceService, IUserRepository userRepository, IBillingService billingService, HttpContext ctx) =>
             {
                 var userId = ctx.GetUserId();
                 if (userId == 0)
@@ -63,6 +65,7 @@ namespace SocietyLedger.Api.Endpoints
                     return Results.Json(ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, "User not found or inactive", ctx.TraceIdentifier), statusCode: 401);
 
                 await openingBalanceService.ConfirmNoBalancesAsync(user.SocietyId);
+                await MakeFirstBillsAsync(billingService, userId);
                 return Results.Ok(ApiResponse<EmptyResponse>.Success(new EmptyResponse(), "No opening balances confirmed"));
             })
             .WithTags(groupName)
@@ -139,6 +142,7 @@ namespace SocietyLedger.Api.Endpoints
                    IOpeningBalanceService openingBalanceService,
                    IUserContext userContext,
                    IUserRepository userRepository,
+                   IBillingService billingService,
                    HttpContext ctx) =>
                 {
                     var userId = ctx.GetUserId();
@@ -165,6 +169,7 @@ namespace SocietyLedger.Api.Endpoints
                     var societyId = user.SocietyId;
 
                     await openingBalanceService.ApplyOpeningBalanceAsync(request, societyId, userId);
+                    await MakeFirstBillsAsync(billingService, userId);
                     Log.Information("Opening balance applied successfully for society {SocietyId} by user {UserId}", societyId, userId);
                     return Results.Ok(ApiResponse<EmptyResponse>.Success(new EmptyResponse(), "Opening balance applied successfully"));
                 })
@@ -180,6 +185,23 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(401)
             .Produces<ErrorResponse>(403)
             .Produces<ErrorResponse>(500);
+        }
+
+        /// <summary>Setup is finished, so this month's bills can be made. If it fails, they can still be made from the Maintenance page.</summary>
+        private static async Task MakeFirstBillsAsync(IBillingService billingService, long userId)
+        {
+            try
+            {
+                await billingService.GenerateBillsAsync(userId, BillingPeriodPolicy.GetCurrentPeriod());
+            }
+            catch (ValidationException)
+            {
+                // The society starts in the middle of this month, so its first bills are next month.
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "First bills were not made for user {UserId}", userId);
+            }
         }
     }
 }

@@ -35,10 +35,9 @@ namespace SocietyLedger.Infrastructure.Services
 
             // Validate business date against the society's financial epoch.
             var onboardingDate = await GetOnboardingDateAsync(societyId);
-            if (request.Date < onboardingDate)
-                throw new ValidationException(
-                    $"Expense date ({request.Date:yyyy-MM-dd}) cannot be earlier than " +
-                    $"the society onboarding date ({onboardingDate:yyyy-MM-dd}).");
+            SocietyAccounts.CheckDate(request.Date, onboardingDate);
+            SocietyAccounts.CheckStarted(await _societyRepo.HasStartedAsync(societyId));
+            await CheckCategoryAsync(request.CategoryCode);
 
             // #7 — Near-duplicate detection: same date, amount, category, and vendor within 5 minutes.
             var fiveMinutesAgo = DateTime.UtcNow.AddMinutes(-5);
@@ -48,8 +47,7 @@ namespace SocietyLedger.Infrastructure.Services
 
             if (isDuplicate)
                 throw new ConflictException(
-                    "A similar expense (same date, amount, category, and vendor) was recorded in the last 5 minutes. " +
-                    "If this is intentional, please wait a moment and try again.");
+                    "You added the same expense just now. If it is really a second one, add it again after 5 minutes.");
 
             // Create expense with public_id and created_by
             var expenseEntity = new SocietyLedger.Infrastructure.Persistence.Entities.expense
@@ -131,11 +129,10 @@ namespace SocietyLedger.Infrastructure.Services
             if (request.Date.HasValue)
             {
                 var onboardingDate = await GetOnboardingDateAsync(societyId);
-                if (request.Date.Value < onboardingDate)
-                    throw new ValidationException(
-                        $"Expense date ({request.Date.Value:yyyy-MM-dd}) cannot be earlier than " +
-                        $"the society onboarding date ({onboardingDate:yyyy-MM-dd}).");
+                SocietyAccounts.CheckDate(request.Date.Value, onboardingDate);
             }
+            if (request.CategoryCode != null)
+                await CheckCategoryAsync(request.CategoryCode);
 
             var updatedExpense = await _expenseRepo.UpdateFieldsAsync(publicId, societyId, request);
             if (updatedExpense == null)
@@ -207,6 +204,12 @@ namespace SocietyLedger.Infrastructure.Services
         }
 
         // ── Helpers ───────────────────────────────────────────────────────────
+
+        private async Task CheckCategoryAsync(string code)
+        {
+            if (!(await _expenseRepo.GetCategoriesAsync()).Any(c => c.Code == code))
+                throw new ValidationException("Choose a category from the list.");
+        }
 
         /// <summary>
         /// Returns the society's onboarding date. Throws <see cref="NotFoundException"/>

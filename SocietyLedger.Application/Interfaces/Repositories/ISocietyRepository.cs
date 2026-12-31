@@ -35,6 +35,11 @@ namespace SocietyLedger.Application.Interfaces.Repositories
         /// </summary>
         Task<DateOnly?> GetOnboardingDateAsync(long societyId);
 
+        /// <summary>True once the opening balance is done, or the society already has entries.</summary>
+        Task<bool> HasStartedAsync(long societyId);
+
+        Task SetOnboardingDateAsync(long societyId, DateOnly startDate);
+
         /// <summary>
         /// Returns the society_id for a given user_id. Returns null if user not found.
         /// </summary>

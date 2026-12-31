@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using SocietyLedger.Application.DTOs.Billing;
 using SocietyLedger.Application.DTOs.Society;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Application.Interfaces.Services;
@@ -86,6 +87,26 @@ namespace SocietyLedger.Infrastructure.Services
 
             _logger.LogInformation("Society {PublicId} updated by user {UserId}", publicId, userId);
             return MapToDto(society);
+        }
+
+        /// <inheritdoc/>
+        public async Task SetStartDateAsync(Guid publicId, DateOnly startDate, long userId)
+        {
+            var society = await GetByPublicIdAsync(publicId, userId);
+            var societyId = (await _societyRepo.GetSocietyIdByUserIdAsync(userId))!.Value;
+
+            // Normally the 1st of this month or today. A setup left half done last month may keep its earlier date.
+            var today = BillingPeriodPolicy.Today();
+            var firstOfMonth = new DateOnly(today.Year, today.Month, 1);
+            var earliest = society.OnboardingDate < firstOfMonth ? society.OnboardingDate : firstOfMonth;
+            if (startDate < earliest || startDate > today)
+                throw new ValidationException("Choose a date from the 1st of this month to today.");
+
+            if (await _societyRepo.HasStartedAsync(societyId))
+                throw new ConflictException("The start date cannot be changed after the opening balance or the first entry is saved.");
+
+            await _societyRepo.SetOnboardingDateAsync(societyId, startDate);
+            _logger.LogInformation("Society {PublicId} accounts start from {StartDate}", publicId, startDate);
         }
 
         // ── Private helpers ──────────────────────────────────────────────────

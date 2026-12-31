@@ -21,15 +21,15 @@ namespace SocietyLedger.Application.Validators.User
             RuleFor(x => x.Email)
                 .NotEmpty()
                 .WithMessage("Email is required.")
-                .EmailAddress()
+                .Email()
                 .WithMessage("Email must be a valid email address.")
                 .MaximumLength(255)
                 .WithMessage("Email cannot exceed 255 characters.");
 
             RuleFor(x => x.Mobile)
-                .Matches(@"^[0-9]{10}$")
+                .Mobile()
                 .When(x => !string.IsNullOrWhiteSpace(x.Mobile))
-                .WithMessage("Mobile must be a valid 10-digit number.");
+                .WithMessage("Enter a valid 10-digit mobile number.");
 
             RuleFor(x => x.RoleCode)
                 .NotEmpty()
