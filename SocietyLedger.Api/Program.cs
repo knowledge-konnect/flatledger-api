@@ -6,7 +6,6 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Serilog;
 using Serilog.Events;
-using SocietyLedger.Api.Authorization;
 using SocietyLedger.Api.BackgroundServices;
 using SocietyLedger.Api.Endpoints;
 using SocietyLedger.Api.Endpoints.Admin;
@@ -242,16 +241,12 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddAuthorization(options =>
 {
-    options.AddPolicy("ActiveSubscription", policy =>
-        policy.Requirements.Add(new SubscriptionRequirement()));
-
     // SuperAdmin policy: grants access to all /api/admin/* endpoints.
     // Only JWTs issued by AdminAuthService carry the role:super_admin claim.
     options.AddPolicy("SuperAdmin", policy =>
         policy.RequireClaim(System.Security.Claims.ClaimTypes.Role, "super_admin"));
 });
 
-builder.Services.AddScoped<IAuthorizationHandler, SubscriptionAuthorizationHandler>();
 // ----------------------------
 // Application services
 // ----------------------------
@@ -349,6 +344,7 @@ app.UseSerilogRequestLogging(options =>
 app.UseMiddleware<ExceptionMiddleware>();
 app.UseAuthentication();
 app.UseMiddleware<CurrentUserMiddleware>();
+app.UseMiddleware<PlanMiddleware>();
 app.UseRateLimiter(); // after authentication, so limits apply per user
 app.UseAuthorization();
 

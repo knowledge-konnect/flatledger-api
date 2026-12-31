@@ -27,7 +27,7 @@ namespace SocietyLedger.Api.Endpoints
         {
             var version_1_0 = new ApiVersion(ApiConstants.API_VERSION_1_0);
 
-            app.MapPost("/", [Authorize("ActiveSubscription")]
+            app.MapPost("/", [Authorize]
             [SwaggerOperation(
                 Summary = "Create Flat",
                 Description = "Creates a new flat record in the system."
@@ -59,7 +59,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(409)
             .Produces<ErrorResponse>(500);
 
-            app.MapGet("/",[Authorize("ActiveSubscription")]
+            app.MapGet("/",[Authorize]
             [SwaggerOperation(
         Summary = "Get all Flats for Current Society",
         Description = "Fetches the list of all flats that belong to the authenticated user's society."
@@ -96,7 +96,7 @@ namespace SocietyLedger.Api.Endpoints
 
 
             // Get Flat by PublicId
-            app.MapGet("/{publicId:guid}", [Authorize("ActiveSubscription")]
+            app.MapGet("/{publicId:guid}", [Authorize]
             [SwaggerOperation(
                 Summary = "Get Flat by ID",
                 Description = "Fetches flat details by public ID."
@@ -124,7 +124,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
 
             // Update Flat
-            app.MapPut("/", [Authorize("ActiveSubscription")]
+            app.MapPut("/", [Authorize]
             [SwaggerOperation(
                 Summary = "Update Flat",
                 Description = "Updates an existing flat record."
@@ -156,7 +156,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
 
             // Delete Flat
-            app.MapDelete("/{publicId:guid}", [Authorize("ActiveSubscription")]
+            app.MapDelete("/{publicId:guid}", [Authorize]
             [SwaggerOperation(
                 Summary = "Delete Flat",
                 Description = "Deletes a flat record by public ID."
@@ -186,7 +186,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
 
             // Get Flat Ledger
-            app.MapGet("/{publicId:guid}/ledger", [Authorize("ActiveSubscription")]
+            app.MapGet("/{publicId:guid}/ledger", [Authorize]
             [SwaggerOperation(
                 Summary = "Get Flat Ledger",
                 Description = "Retrieves flat ledger with all maintenance charges, payments, and running balance."
@@ -219,7 +219,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(500);
 
             // Get Flat Financial Summary
-            app.MapGet("/{publicId:guid}/financial-summary", [Authorize("ActiveSubscription")]
+            app.MapGet("/{publicId:guid}/financial-summary", [Authorize]
             [SwaggerOperation(
                 Summary = "Get Flat Financial Summary",
                 Description = "Retrieves flat financial summary with opening balance, monthly charges, payments, and outstanding amount."
@@ -247,7 +247,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(404)
             .Produces<ErrorResponse>(500);
 
-            app.MapPost("/financial-summary/bulk", [Authorize("ActiveSubscription")]
+            app.MapPost("/financial-summary/bulk", [Authorize]
             [SwaggerOperation(
                 Summary = "Get financial summary of several flats",
                 Description = "Same as /{publicId}/financial-summary, for up to 200 flats in one call. Returns a map of flat id to summary."
@@ -268,7 +268,7 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(401);
 
             app.MapGet("/statuses",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
             [SwaggerOperation(
                     Summary = "Get flat statuses",
                     Description = "Returns all flat statuses for use in dropdowns (code + display name)."
@@ -297,7 +297,7 @@ namespace SocietyLedger.Api.Endpoints
                 .Produces<ErrorResponse>(500);
 
             // POST /flats/bulk
-            app.MapPost("/bulk", [Authorize("ActiveSubscription")]
+            app.MapPost("/bulk", [Authorize]
             [SwaggerOperation(
                 Summary = "Bulk Create Flats",
                 Description = "Creates multiple flats in a single call. Each flat is processed independently — failures do not abort the batch. Returns succeeded and failed arrays."

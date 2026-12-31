@@ -24,7 +24,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // Get user invoices
             app.MapGet("/",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
             [SwaggerOperation(
                     Summary = "Get user invoices",
                     Description = "Returns all invoices for the authenticated user."
@@ -48,7 +48,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // Download invoice as PDF
             app.MapGet("/{invoiceId}/download",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
             [SwaggerOperation(
                     Summary = "Download invoice PDF",
                     Description = "Downloads the invoice as a PDF file for the authenticated user."

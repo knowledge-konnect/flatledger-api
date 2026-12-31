@@ -66,36 +66,16 @@ namespace SocietyLedger.Infrastructure.Services
             }
 
             var now = DateTime.UtcNow;
-            var accessAllowed = false;
-            int? trialDaysRemaining = null;
-
-            if (subscription.Status == SubscriptionStatusCodes.Trial)
-            {
-                if (subscription.TrialEnd > now)
-                {
-                    accessAllowed = true;
-                    trialDaysRemaining = (subscription.TrialEnd - now)?.Days;
-                }
-                else
-                {
-                    accessAllowed = false; // Trial expired
-                }
-            }
-            else if (subscription.Status == SubscriptionStatusCodes.Active)
-            {
-                accessAllowed = true;
-            }
-            else if (subscription.Status == SubscriptionStatusCodes.Cancelled)
-            {
-                // Allow access until period end if cancelled
-                accessAllowed = subscription.CurrentPeriodEnd > now;
-            }
+            var accessAllowed = IsRunning(subscription, now);
+            var isTrial = subscription.Status == SubscriptionStatusCodes.Trial;
 
             return new SubscriptionStatusResponse
             {
-                Status = subscription.Status,
-                TrialDaysRemaining = trialDaysRemaining,
+                // The stored status can be behind by a day, so the dates decide.
+                Status = accessAllowed ? subscription.Status : SubscriptionStatusCodes.Expired,
+                TrialDaysRemaining = isTrial && accessAllowed ? (subscription.TrialEnd - now)?.Days : null,
                 TrialEndDate = subscription.TrialEnd,
+                CurrentPeriodEnd = subscription.CurrentPeriodEnd,
                 AccessAllowed = accessAllowed,
                 PlanName = subscription.Plan?.Name,
                 MonthlyAmount = subscription.Plan?.Price,
@@ -295,6 +275,15 @@ namespace SocietyLedger.Infrastructure.Services
             => await _societyRepo.GetSocietyIdByUserIdAsync(userId)
                ?? throw new NotFoundException("Society", $"user {userId}");
 
+        /// <summary>The one check for whether a trial or plan is still running. A cancelled plan runs until its paid period ends.</summary>
+        private static bool IsRunning(Subscription subscription, DateTime now) => subscription.Status switch
+        {
+            SubscriptionStatusCodes.Trial => subscription.TrialEnd > now,
+            SubscriptionStatusCodes.Active => subscription.CurrentPeriodEnd is null || subscription.CurrentPeriodEnd > now,
+            SubscriptionStatusCodes.Cancelled => subscription.CurrentPeriodEnd > now,
+            _ => false
+        };
+
         public async Task<(bool valid, string? message)> ValidateSubscriptionAsync(long userId)
         {
             var societyId = await _societyRepo.GetSocietyIdByUserIdAsync(userId);
@@ -305,32 +294,10 @@ namespace SocietyLedger.Infrastructure.Services
             if (subscription == null)
                 return (false, "No active subscription found.");
 
-            var now = DateTime.UtcNow;
-            if (subscription.Status == SubscriptionStatusCodes.Active)
-            {
-                if (!subscription.CurrentPeriodEnd.HasValue || subscription.CurrentPeriodEnd.Value >= now)
-                    return (true, null);
-
-                subscription.Status = SubscriptionStatusCodes.Expired;
-                subscription.UpdatedAt = now;
-                await _subscriptionRepo.UpdateAsync(subscription);
-                return (false, "Subscription has expired.");
-            }
-
-            if (subscription.Status == SubscriptionStatusCodes.Trial)
-            {
-                if (subscription.TrialEnd.HasValue && subscription.TrialEnd.Value >= now)
-                    return (true, null);
-
-                return (false, "Trial subscription has expired.");
-            }
-
-            if (subscription.Status == SubscriptionStatusCodes.Cancelled
-                && subscription.CurrentPeriodEnd.HasValue
-                && subscription.CurrentPeriodEnd.Value >= now)
+            if (IsRunning(subscription, DateTime.UtcNow))
                 return (true, null);
 
-            return (false, "Subscription is not active.");
+            return (false, "Your plan has ended. Choose a plan to add or change entries.");
         }
 
         public async Task<(bool allowed, string? message)> CanAddFlatsAsync(long userId, int countToAdd)

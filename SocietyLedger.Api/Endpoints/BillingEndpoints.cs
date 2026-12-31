@@ -154,7 +154,7 @@ namespace SocietyLedger.Api.Endpoints
             // POST /billing/generate-for-flat
             // Corrects one bill; amount 0 cancels it.
             app.MapPut("/bills/{billPublicId:guid}",
-                [Authorize("ActiveSubscription")]
+                [Authorize]
                 [SwaggerOperation(
                     Summary     = "Correct or cancel a bill",
                     Description = "Changes the amount of one bill and keeps the old amount and the reason. Amount 0 cancels the bill. Not allowed below what is already paid."
