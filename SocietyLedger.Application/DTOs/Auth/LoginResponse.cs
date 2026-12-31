@@ -19,6 +19,11 @@ namespace SocietyLedger.Application.DTOs.Auth
         [JsonIgnore]
         public string RefreshToken { get; set; } = string.Empty;
 
+        /// <summary>The refresh token for the mobile app, which has no cookies. Left out for the website.</summary>
+        [JsonPropertyName("refreshToken")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MobileRefreshToken { get; set; }
+
         /// <summary>
         /// Not serialised — the cookie expiry carries this information.
         /// </summary>

@@ -269,7 +269,7 @@ namespace SocietyLedger.Infrastructure.Services
                 .ThenInclude(u => u.society)
                 .FirstOrDefaultAsync(r => r.token_hash == hashed);
 
-            if (rt == null || rt.is_revoked || rt.expires_at <= DateTime.UtcNow)
+            if (rt == null || rt.expires_at <= DateTime.UtcNow || (rt.is_revoked && !await WasJustReplacedAsync(rt)))
                 throw new AuthenticationException("Invalid or expired refresh token");
             if (rt.user is null || rt.user.is_deleted || !rt.user.is_active)
                 throw new AuthenticationException("This login is no longer active.");
@@ -339,6 +339,12 @@ namespace SocietyLedger.Infrastructure.Services
                 ForcePasswordChange = rt.user?.force_password_change ?? false
             };
         }
+
+        // On a weak connection our answer can get lost, and the app asks again with the token it still has.
+        // That works for 2 minutes, unless the person has logged out since.
+        private async Task<bool> WasJustReplacedAsync(refresh_token old) =>
+            old.revoked_at > DateTime.UtcNow.AddMinutes(-2)
+            && await _db.refresh_tokens.AnyAsync(r => r.replaced_by_token_hash == old.token_hash && !r.is_revoked);
 
         /// <summary>
         /// Revokes a refresh token by its hashed value. Silently no-ops if the token is not found.
