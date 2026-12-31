@@ -74,9 +74,13 @@ namespace SocietyLedger.Infrastructure.Services
             if (dto == null) throw new ArgumentNullException(nameof(dto));
 
             var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var flatNo = dto.FlatNo.Trim();
+            var oldDues = dto.OldDues ?? 0m;
+            if (oldDues != 0 && !await _db.HasOpeningBalanceAsync(societyId))
+                throw new ConflictException("Enter this flat's old dues in the opening balance.");
 
             // Check for duplicate flat number in the society
-            var existingFlat = await _repo.GetByFlatNoAndSocietyAsync(dto.FlatNo, societyId);
+            var existingFlat = await _repo.GetByFlatNoAndSocietyAsync(flatNo, societyId);
             if (existingFlat != null)
                 throw new DuplicateException("flat", "flat number");
 
@@ -96,26 +100,57 @@ namespace SocietyLedger.Infrastructure.Services
             {
                 PublicId = Guid.NewGuid(),
                 SocietyId = societyId,
-                FlatNo = dto.FlatNo,
-                OwnerName = dto.OwnerName,
-                ContactMobile = dto.ContactMobile,
-                ContactEmail = dto.ContactEmail,
-                TenantName = dto.TenantName,
-                TenantMobile = dto.TenantMobile,
-                TenantEmail = dto.TenantEmail,
+                FlatNo = flatNo,
+                OwnerName = Clean(dto.OwnerName),
+                ContactMobile = MobileNumber.Clean(dto.ContactMobile),
+                ContactEmail = Clean(dto.ContactEmail),
+                TenantName = Clean(dto.TenantName),
+                TenantMobile = MobileNumber.Clean(dto.TenantMobile),
+                TenantEmail = Clean(dto.TenantEmail),
                 MaintenanceAmount = dto.MaintenanceAmount ?? 0m,
                 StatusId = statusId,
                 CreatedAt = now,
                 UpdatedAt = now
             };
 
-            await _repo.AddAsync(domain);
-            await _repo.SaveChangesAsync();
+            if (oldDues == 0)
+            {
+                await _repo.AddAsync(domain);
+                await _repo.SaveChangesAsync();
+            }
+            else
+            {
+                await using var tx = await _db.Database.BeginTransactionAsync();
+                await _repo.AddAsync(domain);
+                await _repo.SaveChangesAsync();
+                await AddOldDuesAsync(domain.PublicId, societyId, oldDues, userId);
+                await tx.CommitAsync();
+            }
 
             _logger.LogInformation("Flat created successfully for FlatNo {FlatNo}", dto.FlatNo);
             return MapToDto(domain);
         }
 
+
+        private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+        /// <summary>Old dues of a flat added after the opening balance. Less than 0 is advance.</summary>
+        private async Task AddOldDuesAsync(Guid flatPublicId, long societyId, decimal amount, long userId)
+        {
+            var flatId = await _db.flats.Where(f => f.public_id == flatPublicId).Select(f => f.id).SingleAsync();
+            _db.adjustments.Add(new Persistence.Entities.adjustment
+            {
+                society_id = societyId,
+                flat_id = flatId,
+                amount = amount,
+                remaining_amount = amount,
+                reason = "Old dues when the flat was added",
+                created_by = userId,
+                entry_type = EntryTypeCodes.OpeningBalance,
+                created_at = DateTime.UtcNow
+            });
+            await _db.SaveChangesAsync();
+        }
 
         /// <summary>
         /// Get a flat by its public UUID with tenant isolation.
@@ -144,9 +179,10 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new NotFoundException("Flat", dto.PublicId.ToString());
 
             // Check for duplicate flat number if changing
-            if (dto.FlatNo != null && dto.FlatNo != existing.FlatNo)
+            var flatNo = dto.FlatNo?.Trim() ?? existing.FlatNo;
+            if (flatNo != existing.FlatNo)
             {
-                var conflictingFlat = await _repo.GetByFlatNoAndSocietyAsync(dto.FlatNo, existing.SocietyId);
+                var conflictingFlat = await _repo.GetByFlatNoAndSocietyAsync(flatNo, existing.SocietyId);
                 if (conflictingFlat != null && conflictingFlat.PublicId != existing.PublicId)
                     throw new DuplicateException("flat", "flat number");
             }
@@ -160,28 +196,24 @@ namespace SocietyLedger.Infrastructure.Services
                     throw new ValidationException($"Invalid flat status code: {dto.StatusCode}");
                 statusId = status.Id;
 
-                // #4 — Cannot mark a flat as vacant while it has outstanding unpaid bills.
-                if (status.Code == FlatStatusCodes.Vacant)
+                // A flat that still owes money cannot be marked vacant.
+                if (status.Code == FlatStatusCodes.Vacant && statusId != existing.StatusId)
                 {
-                    var hasUnpaid = await _db.bills
-                        .AnyAsync(b => b.flat_id == existing.Id
-                                    && !b.is_deleted
-                                    && b.status_code != BillStatusCodes.Paid
-                                    && b.status_code != BillStatusCodes.Cancelled);
-
-                    if (hasUnpaid)
+                    var (_, _, balance) = await GetFlatDuesAsync(existing.Id);
+                    if (balance > 0)
                         throw new ConflictException(
-                            $"Cannot mark flat '{existing.FlatNo}' as vacant — it has outstanding unpaid bills. Settle all dues first.");
+                            $"Cannot mark flat '{existing.FlatNo}' as vacant — it still owes \u20b9{balance:N2}. Add that payment first.");
                 }
             }
 
-            existing.FlatNo = dto.FlatNo ?? existing.FlatNo;
-            existing.OwnerName = dto.OwnerName ?? existing.OwnerName;
-            existing.ContactMobile = dto.ContactMobile ?? existing.ContactMobile;
-            existing.ContactEmail = dto.ContactEmail ?? existing.ContactEmail;
-            existing.TenantName = dto.TenantName ?? existing.TenantName;
-            existing.TenantMobile = dto.TenantMobile ?? existing.TenantMobile;
-            existing.TenantEmail = dto.TenantEmail ?? existing.TenantEmail;
+            // A field left out stays as it is; an empty one is cleared.
+            existing.FlatNo = flatNo;
+            existing.OwnerName = dto.OwnerName is null ? existing.OwnerName : Clean(dto.OwnerName);
+            existing.ContactMobile = dto.ContactMobile is null ? existing.ContactMobile : MobileNumber.Clean(dto.ContactMobile);
+            existing.ContactEmail = dto.ContactEmail is null ? existing.ContactEmail : Clean(dto.ContactEmail);
+            existing.TenantName = dto.TenantName is null ? existing.TenantName : Clean(dto.TenantName);
+            existing.TenantMobile = dto.TenantMobile is null ? existing.TenantMobile : MobileNumber.Clean(dto.TenantMobile);
+            existing.TenantEmail = dto.TenantEmail is null ? existing.TenantEmail : Clean(dto.TenantEmail);
             existing.MaintenanceAmount = dto.MaintenanceAmount ?? existing.MaintenanceAmount;
             existing.StatusId = statusId;
             existing.UpdatedAt = DateTime.UtcNow;

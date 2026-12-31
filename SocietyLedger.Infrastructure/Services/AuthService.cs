@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using SocietyLedger.Application.DTOs.Billing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -170,9 +171,12 @@ namespace SocietyLedger.Infrastructure.Services
             if (existingUser != null)
                 throw new DuplicateException("User", "email");
 
+            // Accounts start from the 1st of this month. Setup asks, and can change it to today.
+            var today = BillingPeriodPolicy.Today();
             var society = Society.Create(
-                request.SocietyName ?? "Default Society",
-                request.SocietyAddress
+                request.SocietyName.Trim(),
+                request.SocietyAddress?.Trim(),
+                onboardingDate: new DateOnly(today.Year, today.Month, 1)
             );
 
             await _societyRepo.AddAsync(society);
@@ -266,6 +270,8 @@ namespace SocietyLedger.Infrastructure.Services
 
             if (rt == null || rt.is_revoked || rt.expires_at <= DateTime.UtcNow)
                 throw new AuthenticationException("Invalid or expired refresh token");
+            if (rt.user is null || rt.user.is_deleted || !rt.user.is_active)
+                throw new AuthenticationException("This login is no longer active.");
 
             var newPair = _tokenService.GenerateRefreshToken();
 

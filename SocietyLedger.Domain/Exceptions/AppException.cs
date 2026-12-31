@@ -81,6 +81,15 @@ namespace SocietyLedger.Domain.Exceptions
         }
     }
 
+    /// <summary>This looks like something already saved. The user may save it again after confirming.</summary>
+    public class PossibleDuplicateException : AppException
+    {
+        public PossibleDuplicateException(string message)
+            : base(message, "POSSIBLE_DUPLICATE")
+        {
+        }
+    }
+
     /// <summary>
     /// Exception for duplicate resources.
     /// </summary>

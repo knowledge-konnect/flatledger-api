@@ -91,6 +91,10 @@ namespace SocietyLedger.Api.Endpoints
                         var errorResponse = ErrorResponse.Create(ErrorCodes.RESOURCE_CONFLICT, ex.Message, ctx.TraceIdentifier);
                         return Results.Json(errorResponse, statusCode: 409);
                     }
+                    catch (PossibleDuplicateException)
+                    {
+                        throw; // answered as 409 POSSIBLE_DUPLICATE by the exception middleware
+                    }
                     catch (Exception ex)
                     {
                         Log.Error(ex, "Maintenance payment processing failed");

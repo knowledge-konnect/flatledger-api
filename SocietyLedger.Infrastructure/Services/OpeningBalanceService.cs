@@ -1,4 +1,5 @@
 using SocietyLedger.Application.DTOs.Billing;
+using SocietyLedger.Infrastructure.Services.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using SocietyLedger.Application.DTOs.OpeningBalance;
@@ -192,14 +193,9 @@ namespace SocietyLedger.Infrastructure.Services
                 ?? throw new NotFoundException("Society", societyId.ToString());
 
             // ── 2. Validate transaction_date against financial epoch ──────────────
-            if (request.TransactionDate < onboardingDate)
-                throw new ValidationException(
-                    $"transaction_date ({request.TransactionDate:yyyy-MM-dd}) cannot be earlier than " +
-                    $"the society onboarding date ({onboardingDate:yyyy-MM-dd}).");
-
+            SocietyAccounts.CheckDate(request.TransactionDate, onboardingDate);
             if (request.TransactionDate > BillingPeriodPolicy.Today())
-                throw new ValidationException(
-                    $"transaction_date ({request.TransactionDate:yyyy-MM-dd}) cannot be in the future.");
+                throw new ValidationException("The date cannot be in the future.");
 
             // ── 3. Duplicate guard (application-level for friendly error messages) ─
             //      The DB also enforces this via the uq_society_single_opening partial
@@ -216,8 +212,7 @@ namespace SocietyLedger.Infrastructure.Services
 
             if (memberOpeningExists || societyOpeningExists)
                 throw new ValidationException(
-                    "Opening balance has already been applied for this society. " +
-                    "It can only be set once.");
+                    "The opening balance is already saved. It can be saved only once.");
 
             // ── 4. Require at least one non-zero value ────────────────────────────
             var hasItems = request.Items?.Any(i => i.Amount != 0) == true;
@@ -225,7 +220,7 @@ namespace SocietyLedger.Infrastructure.Services
 
             if (!hasItems && !hasSocietyAmount)
                 throw new ValidationException(
-                    "At least one opening value must be provided (society amount or a flat amount).");
+                    "Enter at least one amount, or choose \"No opening balance\".");
 
             using var transaction = await _db.Database.BeginTransactionAsync();
 

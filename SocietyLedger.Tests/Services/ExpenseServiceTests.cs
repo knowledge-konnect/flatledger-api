@@ -34,6 +34,9 @@ public class ExpenseServiceTests
         userContext       ??= new Mock<IUserContext>();
         dashboardService ??= new Mock<IDashboardService>();
 
+        societyRepo.Setup(r => r.HasStartedAsync(SocietyId)).ReturnsAsync(true);
+        expRepo.Setup(r => r.GetCategoriesAsync()).ReturnsAsync(new List<ExpenseCategoryResponse> { new() { Code = "electricity" } });
+
         return new ExpenseService(
             expRepo.Object,
             societyRepo.Object,
@@ -129,7 +132,7 @@ public class ExpenseServiceTests
         // Act & Assert
         var act = () => service.CreateExpenseAsync(UserId, request);
         await act.Should().ThrowAsync<SocietyLedger.Domain.Exceptions.ValidationException>()
-                 .WithMessage("*onboarding date*");
+                 .WithMessage("*accounts start from*");
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -327,7 +330,7 @@ public class ExpenseServiceTests
 
         var act = () => service.UpdateExpenseAsync(publicId, UserId, request);
         await act.Should().ThrowAsync<SocietyLedger.Domain.Exceptions.ValidationException>()
-                 .WithMessage("*onboarding date*");
+                 .WithMessage("*accounts start from*");
     }
 
     // ──────────────────────────────────────────────────────────────────────────

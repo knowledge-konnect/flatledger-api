@@ -23,7 +23,8 @@ namespace SocietyLedger.Application.Validators.OpeningBalance
 
             RuleFor(x => x.SocietyOpeningAmount)
                 .GreaterThanOrEqualTo(0)
-                    .WithMessage("Society opening amount cannot be negative.");
+                    .WithMessage("Society balance cannot be less than 0.")
+                .Money();
 
             RuleFor(x => x.Items)
                 .NotNull()
@@ -36,9 +37,8 @@ namespace SocietyLedger.Application.Validators.OpeningBalance
                         .NotEmpty()
                             .WithMessage("Each item must have a valid FlatPublicId.");
 
-                    item.RuleFor(i => i.Amount)
-                        .GreaterThanOrEqualTo(0)
-                            .WithMessage("Opening amount cannot be negative.");
+                    // More than 0 is old dues, less than 0 is advance paid by the flat.
+                    item.RuleFor(i => i.Amount).Money();
                 });
         }
     }

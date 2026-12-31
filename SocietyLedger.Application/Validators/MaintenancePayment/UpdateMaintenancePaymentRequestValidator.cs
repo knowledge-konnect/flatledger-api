@@ -24,7 +24,7 @@ namespace SocietyLedger.Application.Validators.MaintenancePayment
                 .WithMessage("Payment mode code cannot exceed 50 characters.");
 
             RuleFor(x => x.ReferenceNumber)
-                .MaximumLength(255).WithMessage("Reference number cannot exceed 255 characters.");
+                .MaximumLength(100).WithMessage("Reference number cannot exceed 100 characters.");
 
             RuleFor(x => x.Notes)
                 .MaximumLength(500).WithMessage("Notes cannot exceed 500 characters.");

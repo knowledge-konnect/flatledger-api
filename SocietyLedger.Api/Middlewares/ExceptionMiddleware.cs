@@ -87,6 +87,10 @@ namespace SocietyLedger.Api.Middlewares
                     HttpStatusCode.Conflict,
                     ErrorResponse.Create(cex.Code, cex.Message, correlationId)
                 ),
+                PossibleDuplicateException pex => (
+                    HttpStatusCode.Conflict,
+                    ErrorResponse.Create(pex.Code, pex.Message, correlationId)
+                ),
                 DuplicateException dex => (
                     HttpStatusCode.Conflict,
                     ErrorResponse.Create(dex.Code, dex.Message, correlationId)

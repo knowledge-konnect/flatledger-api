@@ -40,6 +40,7 @@ namespace SocietyLedger.Infrastructure.Services
             var societyId = await _userContext.GetSocietyIdAsync(userId);
             var onboardingDate = await GetOnboardingDateAsync(societyId);
             ValidateBillingPeriod(period, onboardingDate);
+            SocietyAccounts.CheckStarted(await _db.HasStartedAsync(societyId));
             var outcome = await GenerateForSocietyAsync(societyId, period, "manual", userId);
             if (outcome.ActiveFlats == 0)
                 throw new NotFoundException("Flats", $"No active flats found for society {societyId}.");
@@ -155,10 +156,10 @@ namespace SocietyLedger.Infrastructure.Services
                     // A society cannot receive bills before its financial start
                     // month. Scheduled execution should skip such societies,
                     // rather than report a failed generation run.
-                    if (!BillingPeriodPolicy.IsAllowed(period, DateTimeOffset.UtcNow, onboardingDate))
+                    if (!BillingPeriodPolicy.IsAllowed(period, DateTimeOffset.UtcNow, onboardingDate) || !await _db.HasStartedAsync(societyId))
                     {
                         _logger.LogInformation(
-                            "Society {SocietyId}: skipping pre-onboarding billing period {Period}; onboarding date is {OnboardingDate}",
+                            "Society {SocietyId}: no bills for {Period}; accounts start on {OnboardingDate} or setup is not finished",
                             societyId, period, onboardingDate);
                         continue;
                     }
@@ -247,7 +248,9 @@ namespace SocietyLedger.Infrastructure.Services
                 throw new NotFoundException("Flat", $"Flat with public id {flatPublicId} not found or does not belong to this society.");
 
             var onboardingDate = await GetOnboardingDateAsync(societyId);
-            ValidateBillingPeriod(period, onboardingDate);
+            // During setup, and in a month before the first bill, there is nothing to make yet.
+            if (!BillingPeriodPolicy.IsAllowed(period, DateTimeOffset.UtcNow, onboardingDate) || !await _db.HasStartedAsync(societyId))
+                return;
 
             // Check if bill already exists for this flat and period
             var exists = await _db.bills.AnyAsync(b => b.flat_id == flat.id && b.period == period && !b.is_deleted);
@@ -475,12 +478,15 @@ namespace SocietyLedger.Infrastructure.Services
         {
             if (!BillingPeriodPolicy.IsValid(period))
                 throw new ValidationException("Billing period must use YYYY-MM format.");
-            if (string.CompareOrdinal(period, onboardingDate.ToString("yyyy-MM", CultureInfo.InvariantCulture)) < 0)
-                throw new ValidationException(
-                    $"Billing period ({period}) cannot be earlier than the society onboarding month ({onboardingDate:yyyy-MM}).");
+            var firstPeriod = BillingPeriodPolicy.FirstPeriod(onboardingDate);
+            if (string.CompareOrdinal(period, firstPeriod) < 0)
+                throw new ValidationException($"Your first bills are for {MonthName(firstPeriod)}. Add unpaid amounts before that as old dues.");
             if (!BillingPeriodPolicy.IsAllowed(period, DateTimeOffset.UtcNow, onboardingDate))
-                throw new ValidationException($"Future billing periods are not allowed. Current India billing period is {GetCurrentIndiaPeriod()}.");
+                throw new ValidationException("Bills cannot be made for a future month.");
         }
+
+        private static string MonthName(string period) =>
+            DateTime.ParseExact(period, "yyyy-MM", CultureInfo.InvariantCulture).ToString("MMMM yyyy", CultureInfo.InvariantCulture);
 
         private async Task<DateOnly> GetOnboardingDateAsync(long societyId)
         {

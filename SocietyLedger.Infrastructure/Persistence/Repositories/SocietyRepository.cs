@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using SocietyLedger.Infrastructure.Services.Common;
 using SocietyLedger.Application.Interfaces.Repositories;
 using SocietyLedger.Domain.Entities;
 using SocietyLedger.Infrastructure.Persistence.Contexts;
@@ -80,6 +81,14 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
                 .FirstOrDefaultAsync();
             return value;
         }
+
+        public Task<bool> HasStartedAsync(long societyId) => SocietyAccounts.HasStartedAsync(_db, societyId);
+
+        public Task SetOnboardingDateAsync(long societyId, DateOnly startDate) =>
+            _db.societies.Where(s => s.id == societyId)
+                .ExecuteUpdateAsync(x => x
+                    .SetProperty(s => s.onboarding_date, startDate)
+                    .SetProperty(s => s.updated_at, DateTime.UtcNow));
 
         public async Task<long?> GetSocietyIdByUserIdAsync(long userId)
         {

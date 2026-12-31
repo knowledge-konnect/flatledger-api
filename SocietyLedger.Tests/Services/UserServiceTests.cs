@@ -1,4 +1,5 @@
 using FluentAssertions;
+using SocietyLedger.Infrastructure.Services.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -56,7 +57,7 @@ public class UserServiceTests
         db       ??= InMemoryDb();
 
         return new UserService(userRepo.Object, roleRepo.Object,
-            hasher.Object, Mock.Of<ILogger<UserService>>(), db);
+            hasher.Object, Mock.Of<ILogger<UserService>>(), db, Mock.Of<IUserContext>());
     }
 
     // ── GetUserByIdAsync ──────────────────────────────────────────────────────

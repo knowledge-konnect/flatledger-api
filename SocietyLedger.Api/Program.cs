@@ -348,6 +348,7 @@ app.UseSerilogRequestLogging(options =>
 
 app.UseMiddleware<ExceptionMiddleware>();
 app.UseAuthentication();
+app.UseMiddleware<CurrentUserMiddleware>();
 app.UseRateLimiter(); // after authentication, so limits apply per user
 app.UseAuthorization();
 

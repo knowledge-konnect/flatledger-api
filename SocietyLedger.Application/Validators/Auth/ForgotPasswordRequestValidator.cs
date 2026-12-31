@@ -10,7 +10,7 @@ namespace SocietyLedger.Application.Validators.Auth
             RuleFor(x => x.Email)
                 .NotEmpty()
                 .WithMessage("Email is required.")
-                .EmailAddress()
+                .Email()
                 .WithMessage("Email must be a valid email address.")
                 .MaximumLength(255)
                 .WithMessage("Email cannot exceed 255 characters.");

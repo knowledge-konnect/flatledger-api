@@ -10,14 +10,14 @@ namespace SocietyLedger.Application.Validators.Auth
             RuleFor(x => x.Email)
                 .NotEmpty()
                 .WithMessage("Email is required.")
-                .EmailAddress()
+                .Email()
                 .WithMessage("Email must be a valid email address.");
 
             RuleFor(x => x.NewPassword)
                 .NotEmpty()
                 .WithMessage("New password is required.")
-                .MinimumLength(6)
-                .WithMessage("New password must be at least 6 characters.")
+                .MinimumLength(8)
+                .WithMessage("New password must be at least 8 characters.")
                 .MaximumLength(128)
                 .WithMessage("New password cannot exceed 128 characters.")
                 .Must(x => HasValidPasswordStrength(x))

@@ -49,10 +49,12 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             if (string.IsNullOrWhiteSpace(flatNo))
                 return null;
 
+            // "D1", "d1" and " D1 " are the same flat.
+            var number = flatNo.Trim().ToLower();
             var efFlat = await _db.flats
                 .ForSociety(societyId)
                 .AsNoTracking()
-                .FirstOrDefaultAsync(f => f.flat_no == flatNo);
+                .FirstOrDefaultAsync(f => f.flat_no.Trim().ToLower() == number);
 
             return efFlat?.ToDomain();
         }

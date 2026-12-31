@@ -21,6 +21,7 @@ namespace SocietyLedger.Application.Validators.Expense
 
             RuleFor(x => x.Amount)
                 .GreaterThan(0).WithMessage("Amount must be greater than 0.")
+                .Money()
                 .When(x => x.Amount.HasValue);
 
             RuleFor(x => x.Vendor)

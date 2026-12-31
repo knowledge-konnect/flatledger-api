@@ -9,11 +9,11 @@ namespace SocietyLedger.Application.Validators.Auth
         {
             RuleFor(x => x.Name)
                 .NotEmpty().WithMessage("Full name is required.")
-                .MaximumLength(200);
+                .MaximumLength(100).WithMessage("Name cannot exceed 100 characters.");
 
             RuleFor(x => x.Email)
                 .NotEmpty().WithMessage("Email is required.")
-                .EmailAddress().WithMessage("Invalid email address.")
+                .Email().WithMessage("Invalid email address.")
                 .MaximumLength(200);
 
             RuleFor(x => x.Password)
@@ -26,7 +26,7 @@ namespace SocietyLedger.Application.Validators.Auth
 
             RuleFor(x => x.SocietyName)
                 .NotEmpty().WithMessage("Society name is required.")
-                .MaximumLength(250);
+                .MaximumLength(100).WithMessage("Society name cannot exceed 100 characters.");
 
             RuleFor(x => x.SocietyAddress)
                 .NotEmpty().WithMessage("Society address is required.")
