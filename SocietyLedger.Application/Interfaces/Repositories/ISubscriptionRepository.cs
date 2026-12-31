@@ -9,6 +9,8 @@ namespace SocietyLedger.Application.Interfaces.Repositories
         /// <summary>Legacy lookup by user_id — kept for background services that process all subscriptions.</summary>
         Task<Subscription?> GetByUserIdAsync(long userId);
         Task<Subscription?> GetByIdAsync(Guid id);
+        /// <summary>Number of societies that have started a trial or a plan.</summary>
+        Task<int> CountAsync();
         Task CreateAsync(Subscription subscription);
         Task UpdateAsync(Subscription subscription);
         Task BulkUpdateAsync(IEnumerable<Subscription> subscriptions);

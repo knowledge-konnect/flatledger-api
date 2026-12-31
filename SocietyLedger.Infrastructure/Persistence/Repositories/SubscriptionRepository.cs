@@ -36,6 +36,8 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             return efSubscription?.ToDomain();
         }
 
+        public Task<int> CountAsync() => _db.subscriptions.CountAsync();
+
         public async Task CreateAsync(Subscription subscription)
         {
             var efSubscription = subscription.ToEntity();
