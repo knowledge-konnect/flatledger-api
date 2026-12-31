@@ -30,7 +30,7 @@ namespace SocietyLedger.Api.Endpoints
             // GET /societies — authenticated user's own society profile.
             app.MapGet("/",
                 [Authorize]
-                async (ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
+                async (ISocietyRepository societyRepository, IAccountDeletionService deletion, IUserContext userContext, HttpContext ctx) =>
                 {
                     var userId = ctx.GetAuthenticatedUserId();
                     var societyId = await userContext.GetSocietyIdAsync(userId);
@@ -49,6 +49,7 @@ namespace SocietyLedger.Api.Endpoints
                         pincode = society.Pincode,
                         onboardingDate = society.OnboardingDate,
                         canChangeStartDate = !await societyRepository.HasStartedAsync(societyId),
+                        deletionDate = await deletion.GetDateAsync(societyId),
                         createdAt = society.CreatedAt,
                         updatedAt = society.UpdatedAt
                     }, "Society retrieved successfully"));
@@ -62,7 +63,7 @@ namespace SocietyLedger.Api.Endpoints
 
             // GET /societies/{societyPublicId} — profile endpoint used by Settings.
             app.MapGet("/{societyPublicId:guid}", [Authorize]
-                async (Guid societyPublicId, ISocietyRepository societyRepository, IUserContext userContext, HttpContext ctx) =>
+                async (Guid societyPublicId, ISocietyRepository societyRepository, IAccountDeletionService deletion, IUserContext userContext, HttpContext ctx) =>
                 {
                     var userId = ctx.GetAuthenticatedUserId();
                     var societyId = await userContext.GetSocietyIdAsync(userId);
@@ -73,6 +74,7 @@ namespace SocietyLedger.Api.Endpoints
                         publicId = society.PublicId, name = society.Name, address = society.Address,
                         city = society.City, state = society.State, country = society.Country,
                         pincode = society.Pincode, onboardingDate = society.OnboardingDate,
+                        deletionDate = await deletion.GetDateAsync(societyId),
                         createdAt = society.CreatedAt, updatedAt = society.UpdatedAt
                     }, "Society retrieved successfully"));
                 })
@@ -120,6 +122,30 @@ namespace SocietyLedger.Api.Endpoints
                 .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
                 .WithName("SetSocietyStartDate").Produces<ApiResponse<EmptyResponse>>(200)
                 .Produces<ErrorResponse>(400).Produces<ErrorResponse>(403).Produces<ErrorResponse>(409);
+
+            // POST /societies/{societyPublicId}/deletion — everything is deleted after 30 days.
+            app.MapPost("/{societyPublicId:guid}/deletion", [Authorize]
+                async (Guid societyPublicId, [FromBody] RequestDeletionRequest request, IAccountDeletionService deletion, HttpContext ctx) =>
+                {
+                    var date = await deletion.RequestAsync(societyPublicId, request.Password, ctx.GetUserId());
+                    return Results.Ok(ApiResponse<object>.Success(new { deletionDate = date }, "The account will be deleted"));
+                })
+                .AddEndpointFilter<ViewerForbiddenFilter>()
+                .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
+                .WithName("RequestSocietyDeletion").Produces<ApiResponse<object>>(200)
+                .Produces<ErrorResponse>(400).Produces<ErrorResponse>(403).Produces<ErrorResponse>(404);
+
+            // DELETE /societies/{societyPublicId}/deletion — any admin can stop it within the 30 days.
+            app.MapDelete("/{societyPublicId:guid}/deletion", [Authorize]
+                async (Guid societyPublicId, IAccountDeletionService deletion, HttpContext ctx) =>
+                {
+                    await deletion.CancelAsync(societyPublicId, ctx.GetUserId());
+                    return Results.Ok(ApiResponse<EmptyResponse>.Success(null, "The account is kept"));
+                })
+                .AddEndpointFilter<ViewerForbiddenFilter>()
+                .WithTags(groupName).WithApiVersionSet(versionSet).HasApiVersion(version_1_0)
+                .WithName("CancelSocietyDeletion").Produces<ApiResponse<EmptyResponse>>(200)
+                .Produces<ErrorResponse>(403).Produces<ErrorResponse>(404);
 
             // GET /societies/{societyPublicId}/maintenance-config
             app.MapGet("/{societyPublicId:guid}/maintenance-config",

@@ -10,7 +10,7 @@ namespace SocietyLedger.Api.Middlewares
     /// </summary>
     public class PlanMiddleware(RequestDelegate next)
     {
-        // Logging in, choosing a plan, paying for it and asking for help always work.
+        // Logging in, choosing a plan, paying for it, asking for help and deleting the account always work.
         private static readonly string[] AlwaysAllowed =
             [ApiRoutes.AUTH, ApiRoutes.SUBSCRIPTIONS, ApiRoutes.PAYMENTS, ApiRoutes.CONTACT, ApiRoutes.NOTIFICATIONS, "/api/admin",
              ApiRoutes.FLATS + "/financial-summary"]; // a read sent as POST because of its long list
@@ -32,6 +32,7 @@ namespace SocietyLedger.Api.Middlewares
         private static bool IsChange(HttpRequest request) =>
             !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method) && !HttpMethods.IsOptions(request.Method)
             && request.Path.StartsWithSegments("/api")
-            && !AlwaysAllowed.Any(path => request.Path.StartsWithSegments(path));
+            && !AlwaysAllowed.Any(path => request.Path.StartsWithSegments(path))
+            && !(request.Path.StartsWithSegments(ApiRoutes.SOCIETIES) && request.Path.Value!.EndsWith("/deletion"));
     }
 }
