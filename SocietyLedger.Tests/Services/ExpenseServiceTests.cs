@@ -346,14 +346,14 @@ public class ExpenseServiceTests
 
         userCtx.Setup(x => x.GetSocietyIdAsync(UserId)).ReturnsAsync(SocietyId);
         expRepo.Setup(x => x.GetByPublicIdAsync(publicId, SocietyId)).ReturnsAsync(MakeEntity(publicId));
-        expRepo.Setup(x => x.DeleteByPublicIdAsync(publicId, SocietyId)).Returns(Task.CompletedTask);
+        expRepo.Setup(x => x.DeleteByPublicIdAsync(publicId, SocietyId, It.IsAny<long>())).Returns(Task.CompletedTask);
         expRepo.Setup(x => x.SaveChangesAsync()).Returns(Task.CompletedTask);
 
         var service = Build(expRepo, userContext: userCtx);
 
         await service.DeleteExpenseAsync(publicId, UserId);
 
-        expRepo.Verify(x => x.DeleteByPublicIdAsync(publicId, SocietyId), Times.Once);
+        expRepo.Verify(x => x.DeleteByPublicIdAsync(publicId, SocietyId, It.IsAny<long>()), Times.Once);
         expRepo.Verify(x => x.SaveChangesAsync(), Times.Once);
     }
 
@@ -422,7 +422,7 @@ public class ExpenseServiceTests
 
         userCtx.Setup(x => x.GetSocietyIdAsync(UserId)).ReturnsAsync(SocietyId);
         expRepo.Setup(x => x.GetByPublicIdAsync(publicId, SocietyId)).ReturnsAsync(MakeEntity(publicId));
-        expRepo.Setup(x => x.DeleteByPublicIdAsync(publicId, SocietyId)).Returns(Task.CompletedTask);
+        expRepo.Setup(x => x.DeleteByPublicIdAsync(publicId, SocietyId, It.IsAny<long>())).Returns(Task.CompletedTask);
         expRepo.Setup(x => x.SaveChangesAsync()).Returns(Task.CompletedTask);
         dashboard.Setup(x => x.InvalidateDashboardCache(SocietyId));
 

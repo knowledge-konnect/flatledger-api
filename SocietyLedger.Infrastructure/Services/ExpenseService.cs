@@ -151,7 +151,7 @@ namespace SocietyLedger.Infrastructure.Services
             if (expenseEntity == null)
                 throw new NotFoundException("Expense", publicId.ToString());
 
-            await _expenseRepo.DeleteByPublicIdAsync(publicId, societyId);
+            await _expenseRepo.DeleteByPublicIdAsync(publicId, societyId, userId);
             await _expenseRepo.SaveChangesAsync();
 
             _dashboardService.InvalidateDashboardCache(societyId);

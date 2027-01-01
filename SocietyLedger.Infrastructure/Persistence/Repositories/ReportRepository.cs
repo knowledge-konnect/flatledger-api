@@ -54,7 +54,35 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
         {
             const string sql = "SELECT public.get_fund_ledger_report(@SocietyId, @StartDate::date, @EndDate::date)";
             var json = await QueryJsonAsync(sql, DateParams(societyId, startDate, endDate), ct);
-            return Deserialize<FundLedgerReportDto>(json) ?? new FundLedgerReportDto();
+            var report = Deserialize<FundLedgerReportDto>(json) ?? new FundLedgerReportDto();
+
+            // The function does not send the category of an expense. Two expenses that match have the same date, amount and note.
+            await using var connection = (NpgsqlConnection)_connectionFactory.CreateConnection();
+            await connection.OpenAsync(ct);
+            var names = (await connection.QueryAsync<ExpenseName>(SqlQueries.ExpenseNames, DateParams(societyId, startDate, endDate), commandTimeout: 30))
+                .GroupBy(e => (DateOnly.FromDateTime(e.Date), e.Amount, e.Notes ?? string.Empty))
+                .ToDictionary(g => g.Key, g => new Queue<string>(g.Select(e => e.Name)));
+            foreach (var entry in report.Entries.Where(e => e.EntryType == "debit"))
+                if (names.TryGetValue((entry.Date, entry.Debit, entry.Notes ?? string.Empty), out var left) && left.TryDequeue(out var name))
+                    entry.Category = name;
+
+            return report;
+        }
+
+        private sealed class ExpenseName
+        {
+            public DateTime Date { get; set; }
+            public decimal Amount { get; set; }
+            public string? Notes { get; set; }
+            public string Name { get; set; } = null!;
+        }
+
+        public async Task<List<DeletedEntryDto>> GetDeletedEntriesAsync(long societyId, CancellationToken ct = default)
+        {
+            await using var connection = (NpgsqlConnection)_connectionFactory.CreateConnection();
+            await connection.OpenAsync(ct);
+            return (await connection.QueryAsync<DeletedEntryDto>(
+                SqlQueries.DeletedEntries, new { SocietyId = societyId }, commandTimeout: 30)).ToList();
         }
 
         /// <summary>

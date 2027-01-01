@@ -133,6 +133,28 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(401)
             .Produces<ErrorResponse>(500);
 
+            // Deleted entries
+            app.MapGet("/deleted-entries",
+                [Authorize]
+            [SwaggerOperation(
+                    Summary = "Deleted payments, income and expenses",
+                    Description = "The latest 100, newest first, with who deleted them and when. They no longer count in the balance."
+                )]
+            async (IReportService reportService, HttpContext ctx, CancellationToken ct) =>
+                {
+                    var userId = ctx.GetUserId();
+                    if (userId == 0) return Results.Json(
+                        ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, ErrorMessages.UNAUTHORIZED, ctx.TraceIdentifier), statusCode: 401);
+
+                    var result = await reportService.GetDeletedEntriesAsync(userId, ct);
+                    return Results.Ok(ApiResponse<List<DeletedEntryDto>>.Success(result, "Deleted entries retrieved successfully"));
+                })
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet).HasApiVersion(v1)
+            .WithName("GetDeletedEntries")
+            .Produces<ApiResponse<List<DeletedEntryDto>>>(200)
+            .Produces<ErrorResponse>(401);
+
             // Payment Collection Register
             app.MapGet("/payment-register",
                 [Authorize]

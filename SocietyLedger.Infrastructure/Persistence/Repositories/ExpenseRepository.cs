@@ -86,7 +86,7 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             _db.expenses.Update((expense)entity);
         }
 
-        public async Task DeleteByPublicIdAsync(Guid publicId, long societyId)
+        public async Task DeleteByPublicIdAsync(Guid publicId, long societyId, long userId)
         {
             var entity = await _db.expenses
                 .ForSociety(societyId)
@@ -96,6 +96,16 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             {
                 entity.is_deleted = true;
                 entity.deleted_at = DateTime.UtcNow;
+                _db.audit_logs.Add(new audit_log
+                {
+                    society_id = societyId,
+                    table_name = "expenses",
+                    record_id = entity.id,
+                    record_public_id = entity.public_id,
+                    action = "DELETE",
+                    changed_by = userId,
+                    changed_at = entity.deleted_at.Value
+                });
             }
         }
 
