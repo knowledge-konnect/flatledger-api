@@ -10,7 +10,7 @@ namespace SocietyLedger.Application.Interfaces.Repositories
         Task<IEnumerable<ExpenseEntity>> GetByCategoryAsync(long societyId, string categoryCode);
         Task AddAsync(object entity);
         Task UpdateAsync(object entity);
-        Task DeleteByPublicIdAsync(Guid publicId, long societyId);
+        Task DeleteByPublicIdAsync(Guid publicId, long societyId, long userId);
         Task SaveChangesAsync();
 
         /// <summary>

@@ -67,6 +67,12 @@ namespace SocietyLedger.Infrastructure.Services
             return result;
         }
 
+        public async Task<List<DeletedEntryDto>> GetDeletedEntriesAsync(long userId, CancellationToken ct = default)
+        {
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            return await _reportRepo.GetDeletedEntriesAsync(societyId, ct);
+        }
+
         public async Task<PagedResult<PaymentRegisterDto>> GetPaymentRegisterAsync(
             long userId, DateOnly? startDate, DateOnly? endDate, int page, int pageSize, CancellationToken ct = default)
         {

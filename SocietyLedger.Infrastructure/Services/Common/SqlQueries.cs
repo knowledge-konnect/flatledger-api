@@ -262,6 +262,50 @@ namespace SocietyLedger.Infrastructure.Services.Common
             WHERE  id = @PaymentId
             RETURNING id";
 
+        /// <summary>Category names of expenses, for the cash book.</summary>
+        public const string ExpenseNames = @"
+            SELECT e.date_incurred AS Date, e.amount AS Amount, e.description AS Notes,
+                   COALESCE(c.display_name, e.category_code) AS Name
+            FROM   expenses e
+            LEFT JOIN expense_categories c ON c.code = e.category_code
+            WHERE  e.society_id = @SocietyId
+              AND  e.is_deleted = FALSE
+              AND  (@StartDate::date IS NULL OR e.date_incurred >= @StartDate::date)
+              AND  (@EndDate::date IS NULL OR e.date_incurred <= @EndDate::date)
+            ORDER  BY e.id";
+
+        /// <summary>
+        /// Deleted payments and expenses. A payment keeps who deleted it on its rows; for an expense it is in the audit log.
+        /// </summary>
+        public const string DeletedEntries = @"
+            SELECT * FROM (
+                SELECT 'in'::text                    AS Direction,
+                       MIN(p.payment_date)           AS Date,
+                       SUM(p.amount)                 AS Amount,
+                       MAX(f.flat_no)                AS FlatNo,
+                       MIN(p.category::text)         AS Category,
+                       NULL::text                    AS CategoryName,
+                       MAX(p.notes)                  AS Notes,
+                       MAX(p.deleted_at)             AS DeletedAt,
+                       MAX(u.name)                   AS DeletedByName
+                FROM   maintenance_payments p
+                LEFT JOIN flats f ON f.id = p.flat_id
+                LEFT JOIN users u ON u.id = p.reversed_by
+                WHERE  p.society_id = @SocietyId AND p.is_deleted = TRUE
+                GROUP  BY p.receipt_id
+                UNION ALL
+                SELECT 'out', e.date_incurred::timestamptz, e.amount, NULL, e.category_code,
+                       COALESCE(c.display_name, e.category_code), e.description, e.deleted_at,
+                       (SELECT u.name FROM audit_logs a JOIN users u ON u.id = a.changed_by
+                        WHERE  a.society_id = e.society_id AND a.table_name = 'expenses' AND a.action = 'DELETE' AND a.record_id = e.id
+                        ORDER  BY a.id DESC LIMIT 1)
+                FROM   expenses e
+                LEFT JOIN expense_categories c ON c.code = e.category_code
+                WHERE  e.society_id = @SocietyId AND e.is_deleted = TRUE
+            ) deleted
+            ORDER  BY DeletedAt DESC NULLS LAST
+            LIMIT  100";
+
         /// <summary>
         /// The one rule for what each flat owes, used by the dashboard and the dues report:
         /// old dues + unpaid bills − unused advance. A negative balance means the flat is in credit.
