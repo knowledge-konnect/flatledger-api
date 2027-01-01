@@ -146,6 +146,25 @@ namespace SocietyLedger.Infrastructure.Services
             };
         }
 
+        public async Task<PaymentOrderResponse> GetOrderAsync(string orderId)
+        {
+            var payment = await _paymentRepo.GetByRazorpayOrderIdAsync(orderId)
+                ?? throw new NotFoundException("Order", orderId);
+            var plan = await _planService.GetPlanByIdAsync(ParsePlanIdFromReference(payment.Reference)
+                ?? throw new NotFoundException("Order", orderId));
+
+            return new PaymentOrderResponse
+            {
+                OrderId = orderId,
+                Amount = payment.Amount,
+                KeyId = _keyId,
+                PlanName = plan!.Name,
+                MaxFlats = plan.MaxFlats,
+                DurationMonths = plan.DurationMonths,
+                IsPaid = payment.RazorpayPaymentId != null
+            };
+        }
+
         /// <summary>
         /// Verifies payment signature and activates subscription. Uses constant-time comparison for security.
         /// </summary>

@@ -49,18 +49,37 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(400)
             .Produces<ErrorResponse>(500);
 
-            // Verify payment
+            // What the payment page shows. It opens from the mobile app in a browser that is not logged in,
+            // so the order number, which cannot be guessed, is enough to see it.
+            app.MapGet("/orders/{orderId}",
+                [AllowAnonymous]
+            [SwaggerOperation(
+                    Summary = "Get an order to pay",
+                    Description = "The plan, amount and Razorpay key of an order made with create-order."
+                )]
+            async (string orderId, IRazorpayPaymentService paymentService) =>
+                {
+                    var result = await paymentService.GetOrderAsync(orderId);
+                    return Results.Ok(ApiResponse<PaymentOrderResponse>.Success(result, "Order retrieved successfully"));
+                })
+            .RequireRateLimiting("PaymentPolicy")
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("GetPaymentOrder")
+            .Produces<ApiResponse<PaymentOrderResponse>>(200)
+            .Produces<ErrorResponse>(404)
+            .Produces<ErrorResponse>(429);
+
+            // Verify payment. No login needed: only Razorpay can make the signature that is checked here.
             app.MapPost("/verify-payment",
-                [Authorize]
+                [AllowAnonymous]
             [SwaggerOperation(
                     Summary = "Verify Razorpay payment",
                     Description = "Verifies payment signature and activates subscription."
                 )]
-            async ([FromBody] VerifyPaymentRequest request, IRazorpayPaymentService paymentService, HttpContext ctx) =>
+            async ([FromBody] VerifyPaymentRequest request, IRazorpayPaymentService paymentService) =>
                 {
-                    var userId = ctx.GetUserId();
-                    if (userId == 0)
-                        return Results.Json(ErrorResponse.Create(ErrorCodes.UNAUTHORIZED, ErrorMessages.UNAUTHORIZED, ctx.TraceIdentifier), statusCode: 401);
                     var result = await paymentService.VerifyPaymentAsync(request);
                     return Results.Ok(ApiResponse<VerifyPaymentResponse>.Success(result, "Payment verification completed"));
                 })

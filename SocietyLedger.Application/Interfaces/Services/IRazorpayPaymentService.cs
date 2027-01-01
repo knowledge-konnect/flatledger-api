@@ -6,6 +6,8 @@ namespace SocietyLedger.Application.Interfaces.Services
     {
         /// <summary>Creates a Razorpay order. Amount is resolved server-side from planId.</summary>
         Task<CreateOrderResponse> CreateOrderAsync(long userId, Guid planId);
+        /// <summary>The plan and amount of an order, for the payment page.</summary>
+        Task<PaymentOrderResponse> GetOrderAsync(string orderId);
         Task<VerifyPaymentResponse> VerifyPaymentAsync(VerifyPaymentRequest request);
         /// <summary>Processes a Razorpay webhook event after verifying the HMAC-SHA256 signature.</summary>
         Task<WebhookProcessResult> ProcessWebhookAsync(string rawBody, string signature, WebhookPayload payload);
