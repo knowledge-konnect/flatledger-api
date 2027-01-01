@@ -32,6 +32,15 @@ namespace SocietyLedger.Application.DTOs.Razorpay
         public string KeyId { get; set; } = null!;
     }
 
+    public class PaymentOrderResponse : CreateOrderResponse
+    {
+        public string PlanName { get; set; } = null!;
+        public int MaxFlats { get; set; }
+        public int DurationMonths { get; set; }
+        /// <summary>True when the order is paid and the plan is active.</summary>
+        public bool IsPaid { get; set; }
+    }
+
     public class VerifyPaymentRequest
     {
         public string OrderId { get; set; } = null!;

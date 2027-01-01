@@ -565,6 +565,39 @@ public class SubscriptionServiceTests
             i.Status == InvoiceStatusCodes.Paid && i.TotalAmount == 999)), Times.Once);
     }
 
+    [Fact]
+    public async Task ActivatePaidPlanAsync_FreeTrialLeft_StartsWhenTheTrialEnds()
+    {
+        // Arrange
+        var plan = new Plan { Id = Guid.NewGuid(), Name = "Pro", Price = 999, Currency = "INR", DurationMonths = 12, MaxFlats = 50, PlanGroup = "pro", IsActive = true };
+        var trialEnd = DateTime.UtcNow.AddDays(20);
+        var subscription = new Subscription
+        {
+            Id = Guid.NewGuid(),
+            UserId = 1,
+            Status = SubscriptionStatusCodes.Trial,
+            TrialStart = DateTime.UtcNow.AddDays(-10),
+            TrialEnd = trialEnd
+        };
+
+        var planRepo = new Mock<IPlanRepository>();
+        planRepo.Setup(r => r.GetByIdAsync(plan.Id)).ReturnsAsync(plan);
+        var subscriptionRepo = new Mock<ISubscriptionRepository>();
+        subscriptionRepo.Setup(r => r.GetBySocietyIdAsync(10)).ReturnsAsync(subscription);
+        var invoiceRepo = new Mock<IInvoiceRepository>();
+
+        var svc = BuildService(subscriptionRepo: subscriptionRepo, planRepo: planRepo, invoiceRepo: invoiceRepo);
+
+        // Act
+        await svc.ActivatePaidPlanAsync(10, plan.Id, 999, "pay_1");
+
+        // Assert
+        subscriptionRepo.Verify(r => r.UpdateAsync(It.Is<Subscription>(s =>
+            s.Status == SubscriptionStatusCodes.Active && s.CurrentPeriodEnd == trialEnd.AddMonths(12))), Times.Once);
+        invoiceRepo.Verify(r => r.CreateAsync(It.Is<Invoice>(i =>
+            i.Status == InvoiceStatusCodes.Paid && i.TotalAmount == 999)), Times.Once);
+    }
+
     // ──────────────────────────────────────────────────────────────────────────
     // ValidateSubscriptionAsync
     // ──────────────────────────────────────────────────────────────────────────

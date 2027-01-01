@@ -182,10 +182,10 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0
             }));
 
-    // Per-user limit for subscription payment endpoints.
+    // Per-user limit for subscription payment endpoints, or per-IP on the payment page, which has no login.
     options.AddPolicy("PaymentPolicy", context =>
         RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: context.User.FindFirst("sub")?.Value ?? "anonymous",
+            partitionKey: context.User.FindFirst("sub")?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
             factory: _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 10,

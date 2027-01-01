@@ -9,6 +9,7 @@ using SocietyLedger.Domain.Entities;
 using SocietyLedger.Domain.Exceptions;
 using SocietyLedger.Infrastructure.Persistence.Contexts;
 using SocietyLedger.Infrastructure.Persistence.Entities;
+using System.Text.Json;
 
 namespace SocietyLedger.Infrastructure.Services
 {
@@ -86,7 +87,7 @@ namespace SocietyLedger.Infrastructure.Services
 
         /// <summary>
         /// Activates a plan for a society after its payment is confirmed. If the society still has
-        /// paid time left, the new period starts when that ends, so paying early loses nothing.
+        /// paid time or free trial left, the new period starts when that ends, so paying early loses nothing.
         /// The caller must run this in the same transaction that marks the payment as paid.
         /// </summary>
         public async Task ActivatePaidPlanAsync(long societyId, Guid planId, decimal amount, string paymentReference)
@@ -96,8 +97,8 @@ namespace SocietyLedger.Infrastructure.Services
 
             var now = DateTime.UtcNow;
             var existing = await _subscriptionRepo.GetBySocietyIdAsync(societyId);
-            var paidUntil = existing?.CurrentPeriodEnd;
-            var periodStart = paidUntil > now ? paidUntil.Value : now;
+            var usableUntil = existing?.Status == SubscriptionStatusCodes.Trial ? existing.TrialEnd : existing?.CurrentPeriodEnd;
+            var periodStart = usableUntil > now ? usableUntil.Value : now;
 
             var subscription = existing ?? new Subscription
             {
@@ -117,7 +118,7 @@ namespace SocietyLedger.Infrastructure.Services
             subscription.SubscribedAmount = amount;
             subscription.Currency = plan.Currency;
             // Keep the original start while extending a running plan.
-            subscription.CurrentPeriodStart = periodStart > now ? existing!.CurrentPeriodStart : now;
+            subscription.CurrentPeriodStart = periodStart > now ? existing!.CurrentPeriodStart ?? now : now;
             subscription.CurrentPeriodEnd = periodStart.AddMonths(plan.DurationMonths);
             subscription.CancelledAt = null;
             subscription.UpdatedAt = now;
@@ -193,7 +194,7 @@ namespace SocietyLedger.Infrastructure.Services
                 EventType = "cancelled",
                 OldStatus = oldStatus,
                 NewStatus = SubscriptionStatusCodes.Cancelled,
-                Metadata = $"{{\"reason\":\"{request.Reason}\",\"cancel_immediately\":{request.CancelImmediately.ToString().ToLower()}}}"
+                Metadata = JsonSerializer.Serialize(new { reason = request.Reason, cancel_immediately = request.CancelImmediately })
             });
 
             _logger.LogInformation("User {UserId} cancelled subscription", userId);
