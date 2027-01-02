@@ -44,44 +44,46 @@ public class ReportExportServiceTests
         sheet.RowsUsed().First(r => r.Cell(1).GetString() == row).Cell(column).GetDouble();
 
     [Fact]
-    public void BothFiles_HaveThreeSheets()
+    public void BothFiles_HaveTwoSheets()
     {
-        string[] sheets = ["Summary", "Payments", "Expenses"];
+        string[] sheets = ["Accounts", "Flats"];
         Month().Worksheets.Select(w => w.Name).Should().Equal(sheets);
         Year().Worksheets.Select(w => w.Name).Should().Equal(sheets);
     }
 
     [Fact]
-    public void MonthSummary_AddsUp()
+    public void MonthAccounts_AddUp()
     {
-        var sheet = Month().Worksheet("Summary");
-        Amount(sheet, "Money at the start", 2).Should().Be(6300);
-        Amount(sheet, "Money left on 31 August", 2).Should().Be(6000);
+        var sheet = Month().Worksheet("Accounts");
+        Amount(sheet, "Money on 1 August", 4).Should().Be(6300);
+        Amount(sheet, "Total received", 4).Should().Be(1200);
+        Amount(sheet, "Total spent", 4).Should().Be(1500);
+        Amount(sheet, "Money left on 31 August", 4).Should().Be(6000);
     }
 
     [Fact]
-    public void MonthPayments_ShowsWhoPaidAndOtherIncome()
+    public void MonthFlats_ShowWhoPaid()
     {
-        var sheet = Month().Worksheet("Payments");
+        var sheet = Month().Worksheet("Flats");
+        sheet.Cell(3, 1).GetString().Should().Be("1 of 2 flats paid. ₹1,300 still to pay.");
         sheet.Cell(5, 1).GetString().Should().Be("101");
-        sheet.Cell(5, 7).GetString().Should().Be("Paid");
-        sheet.Cell(6, 7).GetString().Should().Be("Not paid");
-        sheet.CellsUsed().Select(c => c.GetString()).Should().Contain("Parking Income");
+        sheet.Cell(5, 8).GetString().Should().Be("Paid");
+        sheet.Cell(6, 8).GetString().Should().Be("Not paid");
     }
 
     [Fact]
-    public void YearSummary_StartsWithTheSocietyAndEachMonthFollowsTheOneBefore()
+    public void YearAccounts_StartWithTheSocietyAndEachMonthFollowsTheOneBefore()
     {
-        var sheet = Year().Worksheet("Summary");
+        var sheet = Year().Worksheet("Accounts");
         sheet.Cell(5, 1).GetString().Should().Be("July 2026");
         Amount(sheet, "August 2026", 2).Should().Be(Amount(sheet, "July 2026", 6));
         Amount(sheet, "August 2026", 6).Should().Be(6000);
     }
 
     [Fact]
-    public void YearPayments_CountsOldBalance()
+    public void YearFlats_CountOldBalance()
     {
-        var sheet = Year().Worksheet("Payments");
+        var sheet = Year().Worksheet("Flats");
         var last = sheet.Row(4).LastCellUsed()!.Address.ColumnNumber;
         Amount(sheet, "401", last).Should().Be(1300);
         Amount(sheet, "Total", last).Should().Be(1300);

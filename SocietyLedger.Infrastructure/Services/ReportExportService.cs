@@ -27,50 +27,64 @@ namespace SocietyLedger.Infrastructure.Services
         {
             var title = MonthYear(month);
             var entries = accounts.Entries.Where(e => IsIn(e, month)).ToList();
-            var maintenance = Sum(entries, MoneyEntryDto.Maintenance);
-            var income = Sum(entries, MoneyEntryDto.Income);
-            var spent = Sum(entries, MoneyEntryDto.Expense);
+            var income = entries.Where(e => e.Kind == MoneyEntryDto.Income).OrderBy(e => e.Date).ToList();
+            var expenses = entries.Where(e => e.Kind == MoneyEntryDto.Expense).OrderBy(e => e.Date).ToList();
+            var paidFlats = entries.Where(e => e.Kind == MoneyEntryDto.Maintenance).Select(e => e.FlatNo).Distinct().Count();
+            decimal maintenance = Sum(entries, MoneyEntryDto.Maintenance), otherIncome = income.Sum(e => e.Amount), spent = expenses.Sum(e => e.Amount);
             var start = MoneyBefore(accounts, month);
-            var lastDay = month.AddMonths(1).AddDays(-1);
+            var accountsFrom = DateOnly.FromDateTime(accounts.StartDate);
+            var nextMonth = month.AddMonths(1);
 
             using var workbook = new XLWorkbook();
 
-            var ws = NewSheet(workbook, "Summary", accounts.SocietyName, title, [34, 16]);
-            var row = Heading(ws, FirstRow, 2, "Money");
-            row = NameAndAmount(ws, row, "Money at the start", start);
-            row = NameAndAmount(ws, row, "+ Maintenance received", maintenance);
-            row = NameAndAmount(ws, row, "+ Other income", income);
-            row = NameAndAmount(ws, row, "− Spent", spent);
-            var left = lastDay < BillingPeriodPolicy.Today() ? $"Money left on {Day(lastDay)}" : "Money left today";
-            NameAndAmount(ws, row, left, start + maintenance + income - spent);
-            Style(ws.Range(row, 1, row, 2), Gold, bold: true);
-            row = Heading(ws, row + 2, 2, "Flats");
-            Text(ws, row, 1, "Paid");
-            Text(ws, row, 2, $"{flats.Count(f => f.BalanceAmount <= 0)} of {flats.Count}", XLAlignmentHorizontalValues.Right);
-            row = NameAndAmount(ws, row + 1, "Still to pay", flats.Where(f => f.BalanceAmount > 0).Sum(f => f.BalanceAmount));
-            SpentOn(ws, row + 1, 2, entries);
+            var ws = NewSheet(workbook, "Accounts", accounts.SocietyName, $"Accounts for {title}", [18, 22, 32, 16]);
+            var row = MoneyOn(ws, FirstRow, $"Money on {Day(month < accountsFrom ? accountsFrom : month)}", start) + 1;
 
-            ws = NewSheet(workbook, "Payments", accounts.SocietyName, $"Who paid for {title}", [10, 20, 13, 13, 13, 13, 12], landscape: true);
-            row = TableHeader(ws, FirstRow, ["Flat", "Name", "Old balance", $"{month.ToString("MMMM", CultureInfo.InvariantCulture)} bill", "Paid", "Still to pay", ""]);
-            ws.SheetView.FreezeRows(FirstRow);
+            row = Heading(ws, row, "Money received", "From", "Details", "Amount");
+            row = Entry(ws, row, null, "Maintenance", $"{paidFlats} {(paidFlats == 1 ? "flat" : "flats")}", maintenance);
+            foreach (var entry in income)
+                row = Entry(ws, row, entry.Date, entry.Type, string.Join(", ", new[] { entry.FlatNo is null ? null : $"Flat {entry.FlatNo}", entry.Note }.Where(x => !string.IsNullOrWhiteSpace(x))), entry.Amount);
+            row = Total(ws, row, "Total received", 4, (4, maintenance + otherIncome)) + 1;
+
+            row = Heading(ws, row, "Money spent", "Spent on", "Details", "Amount");
+            foreach (var expense in expenses)
+                row = Entry(ws, row, expense.Date, expense.Type, expense.Note, expense.Amount);
+            row = Total(ws, row, "Total spent", 4, (4, spent)) + 1;
+
+            MoneyOn(ws, row, nextMonth <= BillingPeriodPolicy.Today() ? $"Money left on {Day(nextMonth.AddDays(-1))}" : "Money left today", start + maintenance + otherIncome - spent);
+            ws.Range(row, 1, row, 4).Style.Fill.BackgroundColor = Gold;
+
+            // Who paid
+            var period = Period(month);
+            var paidOn = accounts.Bills.Where(b => b.Period == period).ToLookup(b => b.FlatNo, b => b.PaidOn);
+            var hasOld = flats.Any(f => f.OpeningBalance != 0);
+            string[] titles = ["Flat", "Name", .. hasOld ? ["Old balance"] : Array.Empty<string>(), $"{MonthName(month)} bill", "Paid", "Paid on", "Still to pay", "Status"];
+            ws = NewSheet(workbook, "Flats", accounts.SocietyName, $"Who paid for {title}", [10, 22, .. hasOld ? [13d] : Array.Empty<double>(), 13, 13, 14, 13, 18], landscape: true);
+            TopLine(ws, titles.Length, $"{flats.Count(f => f.BalanceAmount <= 0)} of {flats.Count} flats paid. {Rupees(flats.Sum(ToPay))} still to pay.");
+            row = TableHeader(ws, titles, textColumns: 2);
+            var bill = hasOld ? 4 : 3; // the columns after the old balance
             foreach (var flat in flats.OrderBy(f => f.FlatNo, FlatOrder.Instance))
             {
+                // Paid ahead, and not used for a bill yet
+                var extra = Math.Max(0, -flat.BalanceAmount) + accounts.Entries.Where(e => e.FlatNo == flat.FlatNo && DateOnly.FromDateTime(e.Date) < nextMonth).Sum(e => e.PaidAhead);
                 FlatAndName(ws, row, flat.FlatNo, flat.OwnerName ?? flat.TenantName);
-                Money(ws, row, 3, flat.OpeningBalance);
-                Money(ws, row, 4, flat.CurrentBill);
-                Money(ws, row, 5, flat.CurrentPaid);
-                Money(ws, row, 6, flat.BalanceAmount, bold: true);
-                var (word, colour) = flat.BalanceAmount <= 0 ? ("Paid", Gold) : flat.CurrentPaid > 0 ? ("Part paid", LightGold) : ("Not paid", null);
-                Text(ws, row, 7, word, XLAlignmentHorizontalValues.Center);
-                if (colour != null) ws.Cell(row, 7).Style.Fill.BackgroundColor = colour;
-                else ws.Cell(row, 7).Style.Font.FontColor = Red;
+                if (hasOld) Money(ws, row, 3, flat.OpeningBalance, dash: true);
+                Money(ws, row, bill, flat.CurrentBill, dash: true);
+                Money(ws, row, bill + 1, flat.CurrentPaid, dash: true);
+                Date(ws, row, bill + 2, paidOn[flat.FlatNo].Max());
+                Money(ws, row, bill + 3, ToPay(flat), dash: true);
+                ws.Cell(row, bill + 3).Style.Font.Bold = true;
+                var (word, colour) = flat.BalanceAmount > 0 ? flat.CurrentPaid > 0 ? ("Part paid", LightGold) : ("Not paid", null)
+                    : extra > 0 ? ($"Paid {Rupees(extra)} extra", Gold) : ("Paid", Gold);
+                Text(ws, row, bill + 4, word, XLAlignmentHorizontalValues.Center);
+                if (colour != null) ws.Cell(row, bill + 4).Style.Fill.BackgroundColor = colour;
+                else ws.Cell(row, bill + 4).Style.Font.FontColor = Red;
                 row++;
             }
-            row = Total(ws, row, 7, (3, flats.Sum(f => f.OpeningBalance)), (4, flats.Sum(f => f.CurrentBill)), (5, flats.Sum(f => f.CurrentPaid)), (6, flats.Sum(f => f.BalanceAmount)));
-            Note(ws, row, 7, $"Paid is what was paid for the {month.ToString("MMMM", CultureInfo.InvariantCulture)} bill, on any date. Summary shows all money received in {title}.");
-            OtherIncome(ws, row + 2, 7, entries);
+            row = Total(ws, row, "Total", titles.Length,
+                [.. hasOld ? [(3, flats.Sum(f => f.OpeningBalance))] : Array.Empty<(int, decimal)>(), (bill, flats.Sum(f => f.CurrentBill)), (bill + 1, flats.Sum(f => f.CurrentPaid)), (bill + 3, flats.Sum(ToPay))]);
+            Note(ws, row, titles.Length, $"Old balance is what was not paid from earlier months. If a flat pays for {MonthName(month)} in {MonthName(nextMonth)}, that money is in the {MonthName(nextMonth)} accounts.");
 
-            ExpensesSheet(workbook, accounts.SocietyName, $"Spent in {title}", entries);
             return Save(workbook);
         }
 
@@ -86,9 +100,8 @@ namespace SocietyLedger.Infrastructure.Services
 
             using var workbook = new XLWorkbook();
 
-            var ws = NewSheet(workbook, "Summary", accounts.SocietyName, title, [18, 15, 15, 15, 15, 15], landscape: true);
-            var row = TableHeader(ws, FirstRow, ["Month", "At the start", "Maintenance", "Other income", "Spent", "Left"], textColumns: 1);
-            ws.SheetView.FreezeRows(FirstRow);
+            var ws = NewSheet(workbook, "Accounts", accounts.SocietyName, $"Accounts for {title}", [22, 15, 15, 15, 15, 15], landscape: true);
+            var row = TableHeader(ws, ["Month", "Money at start", "Maintenance", "Other income", "Spent", "Money left"], textColumns: 1);
             var start = months.Count > 0 ? MoneyBefore(accounts, months[0]) : accounts.OpeningFund;
             var left = start;
             foreach (var month in months)
@@ -96,25 +109,39 @@ namespace SocietyLedger.Infrastructure.Services
                 var own = entries.Where(e => IsIn(e, month)).ToList();
                 decimal maintenance = Sum(own, MoneyEntryDto.Maintenance), income = Sum(own, MoneyEntryDto.Income), spent = Sum(own, MoneyEntryDto.Expense);
                 Text(ws, row, 1, MonthYear(month));
-                Money(ws, row, 2, left);
-                Money(ws, row, 3, maintenance);
-                Money(ws, row, 4, income);
-                Money(ws, row, 5, spent);
+                Money(ws, row, 2, left, dash: true);
+                Money(ws, row, 3, maintenance, dash: true);
+                Money(ws, row, 4, income, dash: true);
+                Money(ws, row, 5, spent, dash: true);
                 left += maintenance + income - spent;
-                Money(ws, row, 6, left, bold: true);
+                Money(ws, row, 6, left);
+                ws.Cell(row, 6).Style.Font.Bold = true;
                 row++;
             }
-            row = Total(ws, row, 6, (2, start), (3, Sum(entries, MoneyEntryDto.Maintenance)), (4, Sum(entries, MoneyEntryDto.Income)), (5, Sum(entries, MoneyEntryDto.Expense)), (6, left));
-            SpentOn(ws, row + 1, 2, entries);
+            row = Total(ws, row, "Full year", 6, (2, start), (3, Sum(entries, MoneyEntryDto.Maintenance)), (4, Sum(entries, MoneyEntryDto.Income)), (5, Sum(entries, MoneyEntryDto.Expense)), (6, left));
+            ws.Cell(row - 1, 6).Style.Fill.BackgroundColor = Gold;
 
-            var width = months.Count + 5;
-            ws = NewSheet(workbook, "Payments", accounts.SocietyName, $"Maintenance paid, {title}", [10, 18, .. months.Select(_ => 13d), 13, 13, 13], landscape: true);
-            row = TableHeader(ws, FirstRow, ["Flat", "Name", .. months.Select(m => m.ToString("MMM yy", CultureInfo.InvariantCulture)), "Paid", "Old balance", "Still to pay"]);
-            ws.SheetView.Freeze(FirstRow, 2);
-            var periods = months.Select(m => m.ToString("yyyy-MM", CultureInfo.InvariantCulture)).ToList();
+            row = Heading(ws, row + 1, "Spent in the year", "Amount");
+            foreach (var type in entries.Where(e => e.Kind == MoneyEntryDto.Expense).GroupBy(e => e.Type).OrderByDescending(g => g.Sum(e => e.Amount)))
+            {
+                Text(ws, row, 1, type.Key);
+                Money(ws, row, 2, type.Sum(e => e.Amount));
+                row++;
+            }
+            row = Total(ws, row, "Total spent", 2, (2, Sum(entries, MoneyEntryDto.Expense)));
+            Note(ws, row, 6, "Each expense with its date is in the Excel file of that month.");
+
+            // Who paid
+            var periods = months.Select(Period).ToList();
             var bills = accounts.Bills.Where(b => periods.Contains(b.Period)).ToList();
-            var older = accounts.Bills.Where(b => string.CompareOrdinal(b.Period, firstMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture)) < 0).ToList();
-            foreach (var flat in bills.Concat(older.Where(b => b.Amount != b.Paid)).GroupBy(b => (b.FlatNo, b.Name)).OrderBy(g => g.Key.FlatNo, FlatOrder.Instance))
+            var older = accounts.Bills.Where(b => string.CompareOrdinal(b.Period, Period(firstMonth)) < 0 && b.Amount != b.Paid).ToList();
+            var hasOld = older.Count > 0;
+            string[] titles = ["Flat", "Name", .. months.Select(m => m.ToString("MMM yy", CultureInfo.InvariantCulture)), "Total paid", .. hasOld ? ["Old balance"] : Array.Empty<string>(), "Still to pay"];
+            var width = titles.Length;
+            var paid = periods.Count + 3;
+            ws = NewSheet(workbook, "Flats", accounts.SocietyName, $"Maintenance paid, {title}", [10, 22, .. Enumerable.Repeat(13d, width - 2)], landscape: true);
+            row = TableHeader(ws, titles, textColumns: 2);
+            foreach (var flat in bills.Concat(older).GroupBy(b => (b.FlatNo, b.Name)).OrderBy(g => g.Key.FlatNo, FlatOrder.Instance))
             {
                 FlatAndName(ws, row, flat.Key.FlatNo, flat.Key.Name);
                 for (var i = 0; i < periods.Count; i++)
@@ -125,68 +152,43 @@ namespace SocietyLedger.Infrastructure.Services
                         Text(ws, row, 3 + i, "");
                         continue;
                     }
-                    Money(ws, row, 3 + i, bill.Paid);
+                    Money(ws, row, 3 + i, bill.Paid, dash: true);
                     if (bill.Paid >= bill.Amount) ws.Cell(row, 3 + i).Style.Fill.BackgroundColor = LightGold;
-                    else ws.Cell(row, 3 + i).Style.Font.FontColor = Red;
                 }
-                Money(ws, row, width - 2, flat.Where(bills.Contains).Sum(b => b.Paid), bold: true);
-                Money(ws, row, width - 1, flat.Where(older.Contains).Sum(b => b.Amount - b.Paid));
-                Money(ws, row, width, flat.Sum(b => b.Amount - b.Paid), bold: true);
+                Money(ws, row, paid, flat.Where(bills.Contains).Sum(b => b.Paid), dash: true);
+                if (hasOld) Money(ws, row, paid + 1, flat.Where(older.Contains).Sum(b => b.Amount - b.Paid), dash: true);
+                Money(ws, row, width, flat.Sum(b => b.Amount - b.Paid), dash: true);
+                ws.Cell(row, width).Style.Font.Bold = true;
                 row++;
             }
-            row = Total(ws, row, width,
-                [.. periods.Select((p, i) => (3 + i, bills.Where(b => b.Period == p).Sum(b => b.Paid))), (width - 2, bills.Sum(b => b.Paid)), (width - 1, older.Sum(b => b.Amount - b.Paid)), (width, bills.Concat(older).Sum(b => b.Amount - b.Paid))]);
-            Note(ws, row, width, "Yellow is fully paid. Red is not paid or only part paid. Each amount is for the bill of that month, paid on any date.");
-            OtherIncome(ws, row + 2, width, entries);
+            row = Total(ws, row, "Total", width,
+                [.. periods.Select((p, i) => (3 + i, bills.Where(b => b.Period == p).Sum(b => b.Paid))), (paid, bills.Sum(b => b.Paid)), .. hasOld ? [(paid + 1, older.Sum(b => b.Amount - b.Paid))] : Array.Empty<(int, decimal)>(), (width, bills.Concat(older).Sum(b => b.Amount - b.Paid))]);
+            Note(ws, row, width, "Yellow means the bill of that month is fully paid. Each amount is for the bill of that month, paid on any date.");
 
-            ExpensesSheet(workbook, accounts.SocietyName, $"Spent, {title}", entries);
             return Save(workbook);
         }
 
-        // ── Parts that both files share ──────────────────────────────────────
+        // ── Lines of the Accounts sheet ──────────────────────────────────────
 
-        private static void ExpensesSheet(XLWorkbook workbook, string society, string title, List<MoneyEntryDto> entries)
+        private static int MoneyOn(IXLWorksheet ws, int row, string title, decimal amount)
         {
-            var ws = NewSheet(workbook, "Expenses", society, title, [14, 20, 34, 14]);
-            var row = TableHeader(ws, FirstRow, ["Date", "For", "Note", "Amount"], textColumns: 3);
-            ws.SheetView.FreezeRows(FirstRow);
-            var expenses = entries.Where(e => e.Kind == MoneyEntryDto.Expense).OrderBy(e => e.Date).ToList();
-            foreach (var expense in expenses)
-            {
-                Date(ws, row, 1, expense.Date);
-                Text(ws, row, 2, expense.Type);
-                Text(ws, row, 3, expense.Note);
-                Money(ws, row, 4, expense.Amount);
-                row++;
-            }
-            Total(ws, row, 4, (4, expenses.Sum(e => e.Amount)));
+            for (var i = 1; i <= 4; i++)
+                Text(ws, row, i, "");
+            ws.Range(row, 1, row, 3).Merge();
+            ws.Cell(row, 1).Value = title;
+            Money(ws, row, 4, amount);
+            ws.Range(row, 1, row, 4).Style.Font.Bold = true;
+            ws.Row(row).Height = 26;
+            return row + 1;
         }
 
-        /// <summary>What was spent on each type, biggest first.</summary>
-        private static void SpentOn(IXLWorksheet ws, int row, int columns, List<MoneyEntryDto> entries)
+        private static int Entry(IXLWorksheet ws, int row, DateTime? date, string? type, string? details, decimal amount)
         {
-            row = Heading(ws, row, columns, "Spent on");
-            foreach (var type in entries.Where(e => e.Kind == MoneyEntryDto.Expense).GroupBy(e => e.Type).OrderByDescending(g => g.Sum(e => e.Amount)))
-                row = NameAndAmount(ws, row, type.Key ?? "Other", type.Sum(e => e.Amount));
-        }
-
-        /// <summary>Lift charges, parking and so on, below the flats. Nothing when there is none.</summary>
-        private static void OtherIncome(IXLWorksheet ws, int row, int columns, List<MoneyEntryDto> entries)
-        {
-            var income = entries.Where(e => e.Kind == MoneyEntryDto.Income).OrderBy(e => e.Date).ToList();
-            if (income.Count == 0) return;
-            row = Heading(ws, row, columns, "Other income");
-            foreach (var entry in income)
-            {
-                Text(ws, row, 1, entry.FlatNo ?? "-");
-                Text(ws, row, 2, entry.Type);
-                Date(ws, row, 3, entry.Date);
-                Money(ws, row, 4, entry.Amount);
-                Text(ws, row, 5, entry.Note, columns: columns - 4);
-                ws.Cell(row, 5).Style.Alignment.Indent = 1;
-                row++;
-            }
-            Total(ws, row, columns, (4, income.Sum(e => e.Amount)));
+            Date(ws, row, 1, date);
+            Text(ws, row, 2, type);
+            Text(ws, row, 3, details);
+            Money(ws, row, 4, amount);
+            return row + 1;
         }
 
         // ── Money ────────────────────────────────────────────────────────────
@@ -198,6 +200,12 @@ namespace SocietyLedger.Infrastructure.Services
 
         private static bool IsIn(MoneyEntryDto entry, DateOnly month) => entry.Date.Year == month.Year && entry.Date.Month == month.Month;
 
+        private static decimal ToPay(FlatDetailDto flat) => Math.Max(0, flat.BalanceAmount);
+
+        private static string Rupees(decimal amount) => "₹" + amount.ToString("#,##0.##", CultureInfo.GetCultureInfo("en-IN"));
+
+        private static string Period(DateOnly month) => month.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+        private static string MonthName(DateOnly month) => month.ToString("MMMM", CultureInfo.InvariantCulture);
         private static string MonthYear(DateOnly month) => month.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
         private static string Day(DateOnly day) => day.ToString("d MMMM", CultureInfo.InvariantCulture);
 
@@ -230,29 +238,41 @@ namespace SocietyLedger.Infrastructure.Services
             return ws;
         }
 
-        private static int Heading(IXLWorksheet ws, int row, int columns, string title)
-        {
-            ws.Cell(row, 1).Value = title;
-            Style(ws.Range(row, 1, row, columns), Mint, bold: true, DeepGreen);
-            ws.Row(row).Height = 24;
-            return row + 1;
-        }
-
-        private static int TableHeader(IXLWorksheet ws, int row, string[] titles, int textColumns = 2)
+        /// <summary>A heading with the names of the columns next to it. Only the last one is over amounts.</summary>
+        private static int Heading(IXLWorksheet ws, int row, params string[] titles)
         {
             for (var i = 0; i < titles.Length; i++)
-                Text(ws, row, i + 1, titles[i], i < textColumns ? XLAlignmentHorizontalValues.Left : XLAlignmentHorizontalValues.Right);
-            var header = ws.Range(row, 1, row, titles.Length);
-            Style(header, Mint, bold: true, DeepGreen);
-            header.Style.Alignment.WrapText = true;
+                Text(ws, row, i + 1, titles[i], i < titles.Length - 1 ? XLAlignmentHorizontalValues.Left : XLAlignmentHorizontalValues.Right);
+            Style(ws.Range(row, 1, row, titles.Length), Mint, bold: true, DeepGreen);
             ws.Row(row).Height = 32;
             return row + 1;
         }
 
-        private static int Total(IXLWorksheet ws, int row, int columns, params (int Column, decimal Amount)[] totals)
+        private static void TopLine(IXLWorksheet ws, int columns, string text)
+        {
+            ws.Range(3, 1, 3, columns).Merge();
+            ws.Cell(3, 1).Value = text;
+            ws.Cell(3, 1).Style.Font.Bold = true;
+            ws.Cell(3, 1).Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            ws.Row(3).Height = 28;
+        }
+
+        /// <summary>The column names. They stay in view when scrolling, and come again on each printed page.</summary>
+        private static int TableHeader(IXLWorksheet ws, string[] titles, int textColumns)
+        {
+            for (var i = 0; i < titles.Length; i++)
+                Text(ws, FirstRow, i + 1, titles[i], i < textColumns ? XLAlignmentHorizontalValues.Left : titles[i] == "Status" ? XLAlignmentHorizontalValues.Center : XLAlignmentHorizontalValues.Right);
+            Style(ws.Range(FirstRow, 1, FirstRow, titles.Length), Mint, bold: true, DeepGreen);
+            ws.Row(FirstRow).Height = 32;
+            ws.SheetView.Freeze(FirstRow, textColumns);
+            ws.PageSetup.SetRowsToRepeatAtTop(1, FirstRow);
+            return FirstRow + 1;
+        }
+
+        private static int Total(IXLWorksheet ws, int row, string title, int columns, params (int Column, decimal Amount)[] totals)
         {
             for (var i = 1; i <= columns; i++)
-                Text(ws, row, i, i == 1 ? "Total" : "");
+                Text(ws, row, i, i == 1 ? title : "");
             foreach (var (column, amount) in totals)
                 Money(ws, row, column, amount);
             Style(ws.Range(row, 1, row, columns), LightMint, bold: true);
@@ -271,13 +291,6 @@ namespace SocietyLedger.Infrastructure.Services
             ws.Row(row).Height = 32;
         }
 
-        private static int NameAndAmount(IXLWorksheet ws, int row, string name, decimal amount)
-        {
-            Text(ws, row, 1, name);
-            Money(ws, row, 2, amount);
-            return row + 1;
-        }
-
         private static void FlatAndName(IXLWorksheet ws, int row, string flatNo, string? name)
         {
             Text(ws, row, 1, flatNo);
@@ -285,40 +298,41 @@ namespace SocietyLedger.Infrastructure.Services
             Text(ws, row, 2, name);
         }
 
-        private static void Text(IXLWorksheet ws, int row, int column, string? text, XLAlignmentHorizontalValues align = XLAlignmentHorizontalValues.Left, int columns = 1)
+        private static void Text(IXLWorksheet ws, int row, int column, string? text, XLAlignmentHorizontalValues align = XLAlignmentHorizontalValues.Left)
         {
-            var cell = Cell(ws, row, column, align, columns);
+            var cell = Cell(ws, row, column, align);
             cell.Value = text ?? "";
             cell.Style.Alignment.WrapText = true;
         }
 
-        private static void Date(IXLWorksheet ws, int row, int column, DateTime date)
+        private static void Date(IXLWorksheet ws, int row, int column, DateTime? date)
         {
-            var cell = Cell(ws, row, column, XLAlignmentHorizontalValues.Left);
-            cell.Value = date;
+            // Left in a list of entries, right between amounts
+            var cell = Cell(ws, row, column, column == 1 ? XLAlignmentHorizontalValues.Left : XLAlignmentHorizontalValues.Right);
+            if (date is null) return;
+            cell.Value = date.Value;
             cell.Style.DateFormat.Format = "d mmm yyyy";
         }
 
-        private static void Money(IXLWorksheet ws, int row, int column, decimal amount, bool bold = false)
+        /// <param name="dash">Shows - in place of ₹0, so the real amounts are easy to see in a big table.</param>
+        private static void Money(IXLWorksheet ws, int row, int column, decimal amount, bool dash = false)
         {
             var cell = Cell(ws, row, column, XLAlignmentHorizontalValues.Right);
             cell.Value = amount;
-            cell.Style.Font.Bold = bold;
             // Lakhs and crores as written in India: ₹1,24,500. Paise only when there are any.
             var paise = decimal.Truncate(amount) == amount ? "" : ".00";
-            cell.Style.NumberFormat.Format =
-                $"[>=10000000]\"₹\"##\\,##\\,##\\,##0{paise};[>=100000]\"₹\"##\\,##\\,##0{paise};\"₹\"#,##0{paise}";
+            cell.Style.NumberFormat.Format = dash && amount == 0 ? "\"-\""
+                : $"[>=10000000]\"₹\"##\\,##\\,##\\,##0{paise};[>=100000]\"₹\"##\\,##\\,##0{paise};\"₹\"#,##0{paise}";
         }
 
-        private static IXLCell Cell(IXLWorksheet ws, int row, int column, XLAlignmentHorizontalValues align, int columns = 1)
+        private static IXLCell Cell(IXLWorksheet ws, int row, int column, XLAlignmentHorizontalValues align)
         {
-            var range = ws.Range(row, column, row, column + columns - 1);
-            if (columns > 1) range.Merge();
-            range.Style.Alignment.Horizontal = align;
-            range.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-            range.Style.Border.BottomBorder = XLBorderStyleValues.Thin;
-            range.Style.Border.BottomBorderColor = Line;
-            return ws.Cell(row, column);
+            var cell = ws.Cell(row, column);
+            cell.Style.Alignment.Horizontal = align;
+            cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            cell.Style.Border.BottomBorder = XLBorderStyleValues.Thin;
+            cell.Style.Border.BottomBorderColor = Line;
+            return cell;
         }
 
         private static void Style(IXLRange range, XLColor background, bool bold, XLColor? colour = null)
