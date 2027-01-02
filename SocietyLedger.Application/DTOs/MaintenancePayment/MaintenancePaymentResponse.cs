@@ -26,6 +26,19 @@ namespace SocietyLedger.Application.DTOs.MaintenancePayment
         bool AllowDuplicate = false
     );
 
+    /// <summary>Maintenance from many flats, received on the same day in the same way.</summary>
+    public record ManyPaymentsRequest(
+        DateTime PaymentDate,
+        string PaymentModeCode,
+        IReadOnlyList<FlatAmount> Flats,
+        string? IdempotencyKey = null,
+        bool AllowDuplicate = false
+    );
+
+    public record FlatAmount(Guid FlatPublicId, decimal Amount);
+
+    public record UndoManyPaymentsRequest(IReadOnlyList<Guid> ReceiptIds);
+
     /// <summary>
     /// All fields are optional — only supplied fields are updated.
     /// </summary>

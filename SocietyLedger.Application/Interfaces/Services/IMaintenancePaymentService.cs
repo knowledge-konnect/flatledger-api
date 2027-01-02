@@ -14,5 +14,7 @@ namespace SocietyLedger.Application.Interfaces.Services
         Task<IEnumerable<PaymentModeResponse>> GetPaymentModesAsync();
         Task<MaintenanceSummaryResponse> GetMaintenanceSummaryAsync(long userId, string period);
         Task<MaintenancePaymentResponse> ProcessPaymentAsync(MaintenancePaymentRequest request, long userId);
+        Task<IReadOnlyList<MaintenancePaymentResponse>> ProcessManyAsync(ManyPaymentsRequest request, long userId);
+        Task UndoManyAsync(UndoManyPaymentsRequest request, long userId);
     }
 }

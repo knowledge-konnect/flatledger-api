@@ -1,938 +1,350 @@
-﻿﻿using ClosedXML.Excel;
+using System.Globalization;
+using ClosedXML.Excel;
+using SocietyLedger.Application.DTOs.Billing;
 using SocietyLedger.Application.DTOs.Reports;
 using SocietyLedger.Application.Interfaces.Services;
 
 namespace SocietyLedger.Infrastructure.Services
 {
+    /// <summary>
+    /// The Excel files, in the words of the app. Amounts are plain values, not formulas,
+    /// because WhatsApp and other phone previews do not work out formulas.
+    /// </summary>
     public class ReportExportService : IReportExportService
     {
-        // ── Design tokens ─────────────────────────────────────────────────────
-        private const string FontName = "Segoe UI";
-        private const string BuildingIcon = "🏢";
-        private const int TitleFontSize = 22;
-        private const int SubtitleSize = 14;
-        private const int SectionSize = 12;
-        private const int DataSize = 11;
-        private const string AmountFormat = "₹#,##0.00;[Red]-₹#,##0.00";
+        private static readonly XLColor DeepGreen = XLColor.FromHtml("#064E3B");
+        private static readonly XLColor Mint = XLColor.FromHtml("#D1FAE5");
+        private static readonly XLColor LightMint = XLColor.FromHtml("#ECFDF5");
+        private static readonly XLColor Gold = XLColor.FromHtml("#FBBF24");
+        private static readonly XLColor LightGold = XLColor.FromHtml("#FEF3C7");
+        private static readonly XLColor Red = XLColor.FromHtml("#B91C1C");
+        private static readonly XLColor Grey = XLColor.FromHtml("#475569");
+        private static readonly XLColor Line = XLColor.FromHtml("#E2E8F0");
 
-        // Layout: A–B are left-margin columns; all content starts at column C (index 3).
-        // Right margin begins at column I (index 9) and beyond.
-        private const int ColStart = 3; // Column C — first content column
+        private const int FirstRow = 4;
 
-        // Emerald palette - Enhanced for professional appearance
-        private static readonly XLColor ColourHeaderBg = XLColor.FromHtml("#064E3B"); // dark emerald - main headers
-        private static readonly XLColor ColourSectionBg = XLColor.FromHtml("#065F46"); // section headers
-        private static readonly XLColor ColourLightBg = XLColor.FromHtml("#D1FAE5"); // light green backgrounds
-        private static readonly XLColor ColourHighlightBg = XLColor.FromHtml("#A7F3D0"); // important highlights
-        private static readonly XLColor ColourAlternateRow = XLColor.FromHtml("#F0FDF4"); // alternating table rows
-        private static readonly XLColor ColourBorder = XLColor.FromHtml("#D1D5DB"); // borders
-        private static readonly XLColor ColourBorderDark = XLColor.FromHtml("#9CA3AF"); // stronger borders
-        private static readonly XLColor ColourPaidText = XLColor.FromHtml("#059669"); // paid / positive
-        private static readonly XLColor ColourPaidBg = XLColor.FromHtml("#ECFDF5"); // paid status background
-        private static readonly XLColor ColourPendingText = XLColor.FromHtml("#DC2626"); // pending / negative
-        private static readonly XLColor ColourPendingBg = XLColor.FromHtml("#FEF2F2"); // pending status background
-        private static readonly XLColor ColourTotalRowBg = XLColor.FromHtml("#A7F3D0"); // total row - darker for emphasis
-        private static readonly XLColor ColourCardBg = XLColor.FromHtml("#ECFDF5"); // card-style sections
-        private static readonly XLColor ColourWhite = XLColor.White;
-
-        // ── Monthly report (3 sheets) ────────────────────────────────────────
-        public byte[] GenerateMonthlyReport(MonthlyReportDto data)
+        public byte[] MonthFile(AccountsDto accounts, IReadOnlyList<FlatDetailDto> flats, DateOnly month)
         {
+            var title = MonthYear(month);
+            var entries = accounts.Entries.Where(e => IsIn(e, month)).ToList();
+            var maintenance = Sum(entries, MoneyEntryDto.Maintenance);
+            var income = Sum(entries, MoneyEntryDto.Income);
+            var spent = Sum(entries, MoneyEntryDto.Expense);
+            var start = MoneyBefore(accounts, month);
+            var lastDay = month.AddMonths(1).AddDays(-1);
+
             using var workbook = new XLWorkbook();
-            BuildMonthlyOverviewSheet(workbook, data);
-            BuildMonthlyPaymentsSheet(workbook, data);
-            BuildMonthlyExpensesSheet(workbook, data);
-            using var stream = new MemoryStream();
-            workbook.SaveAs(stream);
-            return stream.ToArray();
+
+            var ws = NewSheet(workbook, "Summary", accounts.SocietyName, title, [34, 16]);
+            var row = Heading(ws, FirstRow, 2, "Money");
+            row = NameAndAmount(ws, row, "Money at the start", start);
+            row = NameAndAmount(ws, row, "+ Maintenance received", maintenance);
+            row = NameAndAmount(ws, row, "+ Other income", income);
+            row = NameAndAmount(ws, row, "− Spent", spent);
+            var left = lastDay < BillingPeriodPolicy.Today() ? $"Money left on {Day(lastDay)}" : "Money left today";
+            NameAndAmount(ws, row, left, start + maintenance + income - spent);
+            Style(ws.Range(row, 1, row, 2), Gold, bold: true);
+            row = Heading(ws, row + 2, 2, "Flats");
+            Text(ws, row, 1, "Paid");
+            Text(ws, row, 2, $"{flats.Count(f => f.BalanceAmount <= 0)} of {flats.Count}", XLAlignmentHorizontalValues.Right);
+            row = NameAndAmount(ws, row + 1, "Still to pay", flats.Where(f => f.BalanceAmount > 0).Sum(f => f.BalanceAmount));
+            SpentOn(ws, row + 1, 2, entries);
+
+            ws = NewSheet(workbook, "Payments", accounts.SocietyName, $"Who paid for {title}", [10, 20, 13, 13, 13, 13, 12], landscape: true);
+            row = TableHeader(ws, FirstRow, ["Flat", "Name", "Old balance", $"{month.ToString("MMMM", CultureInfo.InvariantCulture)} bill", "Paid", "Still to pay", ""]);
+            ws.SheetView.FreezeRows(FirstRow);
+            foreach (var flat in flats.OrderBy(f => f.FlatNo, FlatOrder.Instance))
+            {
+                FlatAndName(ws, row, flat.FlatNo, flat.OwnerName ?? flat.TenantName);
+                Money(ws, row, 3, flat.OpeningBalance);
+                Money(ws, row, 4, flat.CurrentBill);
+                Money(ws, row, 5, flat.CurrentPaid);
+                Money(ws, row, 6, flat.BalanceAmount, bold: true);
+                var (word, colour) = flat.BalanceAmount <= 0 ? ("Paid", Gold) : flat.CurrentPaid > 0 ? ("Part paid", LightGold) : ("Not paid", null);
+                Text(ws, row, 7, word, XLAlignmentHorizontalValues.Center);
+                if (colour != null) ws.Cell(row, 7).Style.Fill.BackgroundColor = colour;
+                else ws.Cell(row, 7).Style.Font.FontColor = Red;
+                row++;
+            }
+            row = Total(ws, row, 7, (3, flats.Sum(f => f.OpeningBalance)), (4, flats.Sum(f => f.CurrentBill)), (5, flats.Sum(f => f.CurrentPaid)), (6, flats.Sum(f => f.BalanceAmount)));
+            Note(ws, row, 7, $"Paid is what was paid for the {month.ToString("MMMM", CultureInfo.InvariantCulture)} bill, on any date. Summary shows all money received in {title}.");
+            OtherIncome(ws, row + 2, 7, entries);
+
+            ExpensesSheet(workbook, accounts.SocietyName, $"Spent in {title}", entries);
+            return Save(workbook);
         }
 
-        // ── Yearly report (3 sheets) ─────────────────────────────────────────
-        public byte[] GenerateYearlyReport(YearlyReportDto data)
+        public byte[] YearFile(AccountsDto accounts, DateOnly firstMonth)
         {
+            var title = $"{MonthYear(firstMonth)} to {MonthYear(firstMonth.AddMonths(11))}";
+            var today = BillingPeriodPolicy.Today();
+            var accountsFrom = DateOnly.FromDateTime(accounts.StartDate);
+            // Only months that have accounts: not before the society started, and not after today
+            var months = Enumerable.Range(0, 12).Select(firstMonth.AddMonths)
+                .Where(m => m <= today && m.AddMonths(1) > accountsFrom).ToList();
+            var entries = accounts.Entries.Where(e => months.Any(m => IsIn(e, m))).ToList();
+
             using var workbook = new XLWorkbook();
-            BuildYearlyOverviewSheet(workbook, data);
-            BuildYearlyMonthlySummarySheet(workbook, data);
-            BuildYearlyExpensesSheet(workbook, data);
-            using var stream = new MemoryStream();
-            workbook.SaveAs(stream);
-            return stream.ToArray();
-        }
 
-        // ─────────────────────────────────────────────────────────────────────
-        // Monthly sheet builders
-        // ─────────────────────────────────────────────────────────────────────
-
-        private static void BuildMonthlyOverviewSheet(XLWorkbook wb, MonthlyReportDto data)
-        {
-            // Content occupies C(3)–G(7): label col C, value col D, headers/alerts span C:G
-            const int colEnd = ColStart + 4; // column G
-            var ws = wb.AddWorksheet("Overview");
-            SetSheetDefaults(ws);
-            int row = 1;
-
-            row = WriteReportTitle(ws, row, ColStart, colEnd, data.SocietyName, $"Monthly Report - {data.PeriodLabel}");
-            ws.SheetView.FreezeRows(2); // freeze branded title rows 1-2
-
-            row += 1;
-
-            // Fund Position
-            row = WriteSectionHeader(ws, row, ColStart, colEnd, "Fund Position");
-            row = WriteKvRow(ws, row, ColStart, "Opening Balance", data.FundPosition.OpeningBalance, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Collected for This Month's Bills", data.FundPosition.Collected, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "All Money Received", data.FundPosition.CashReceived, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Society Other Income", data.PaymentSummary?.OtherIncome ?? 0m, isAmount: true, valueColor: ColourPaidText);
-            row = WriteKvRow(ws, row, ColStart, "Expenses", data.FundPosition.Expenses, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Closing Balance", data.FundPosition.ClosingBalance, isAmount: true, bold: true, highlight: true);
-            row++;
-
-            // Payment Summary
-            var ps = data.PaymentSummary ?? new PaymentSummaryDto();
-            row = WriteSectionHeader(ws, row, ColStart, colEnd, "Payment Summary");
-            row = WriteKvRow(ws, row, ColStart, "Total Flats", ps.TotalFlats);
-            row = WriteKvRow(ws, row, ColStart, "Paid", ps.Paid, valueColor: ColourPaidText);
-            row = WriteKvRow(ws, row, ColStart, "Pending", ps.Pending, valueColor: ps.Pending > 0 ? ColourPendingText : null);
-            row = WriteKvRow(ws, row, ColStart, "Total Billed", ps.TotalBilled, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Total Collected", ps.TotalCollected, isAmount: true, valueColor: ColourPaidText);
-            row = WriteKvRow(ws, row, ColStart, "Society Other Income", ps.OtherIncome, isAmount: true, valueColor: ColourPaidText);
-            row = WriteKvRow(ws, row, ColStart, "Pending Amount", ps.PendingAmount, isAmount: true, valueColor: ps.PendingAmount > 0 ? ColourPendingText : null);
-            row = WriteKvRow(ws, row, ColStart, "Collection Efficiency", $"{ps.CollectionEfficiency}%");
-            row++;
-
-            // Alerts
-            row = WriteSectionHeader(ws, row, ColStart, colEnd, "Alerts");
-            if (ps.Pending > 0 && data.Alerts?.Count > 0)
+            var ws = NewSheet(workbook, "Summary", accounts.SocietyName, title, [18, 15, 15, 15, 15, 15], landscape: true);
+            var row = TableHeader(ws, FirstRow, ["Month", "At the start", "Maintenance", "Other income", "Spent", "Left"], textColumns: 1);
+            ws.SheetView.FreezeRows(FirstRow);
+            var start = months.Count > 0 ? MoneyBefore(accounts, months[0]) : accounts.OpeningFund;
+            var left = start;
+            foreach (var month in months)
             {
-                foreach (var alert in data.Alerts)
-                    row = WriteAlertRow(ws, row, ColStart, colEnd, alert, isWarning: true);
-            }
-            else if (ps.TotalCollected > ps.TotalBilled)
-            {
-                row = WriteAlertRow(ws, row, ColStart, colEnd, "All maintenance dues cleared. One or more flats have advance / overpayment credit.", isWarning: false);
-            }
-            else
-            {
-                row = WriteAlertRow(ws, row, ColStart, colEnd, "All payments completed", isWarning: false);
-            }
-            row++;
-
-            // Summary
-            if (!string.IsNullOrWhiteSpace(data.Summary))
-            {
-                row = WriteSectionHeader(ws, row, ColStart, colEnd, "Summary");
-                ws.Range(row, ColStart, row, colEnd).Merge();
-                ws.Cell(row, ColStart).Value = data.Summary;
-                ws.Cell(row, ColStart).Style.Fill.BackgroundColor = XLColor.FromHtml("#F0FDF4");
-                ws.Cell(row, ColStart).Style.Alignment.WrapText = true;
-                ws.Cell(row, ColStart).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-                ws.Cell(row, ColStart).Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-                ws.Cell(row, ColStart).Style.Font.FontSize = DataSize;
-                ws.Cell(row, ColStart).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-                ws.Cell(row, ColStart).Style.Border.OutsideBorderColor = ColourBorder;
-                ws.Row(row).Height = 40;
-                row += 2;
-            }
-
-            FinalizeSheet(ws, ColStart, colEnd);
-            ApplyPreferredColumnWidths(ws, new Dictionary<int, double>
-            {
-                [ColStart + 0] = 34, // Label
-                [ColStart + 1] = 20, // Value
-            });
-        }
-
-        private static void BuildMonthlyPaymentsSheet(XLWorkbook wb, MonthlyReportDto data)
-        {
-            // C(3)=Flat No D(4)=Owner E(5)=Previous Balance F(6)=Monthly Charges G(7)=Total Due (Before Payment) H(8)=Amount Paid I(9)=Outstanding J(10)=Status
-            const int colEnd = ColStart + 7; // column J
-            var ws = wb.AddWorksheet("Payments");
-            SetSheetDefaults(ws);
-            ws.PageSetup.PageOrientation = XLPageOrientation.Landscape; // Landscape for wider table
-            int row = 1;
-
-            row = WriteReportTitle(ws, row, ColStart, colEnd, data.SocietyName, $"Payments - {data.PeriodLabel}");
-
-            // Enhanced note styling
-            int noteRow = row;
-            ws.Range(noteRow, ColStart, noteRow, colEnd).Merge();
-            ws.Cell(noteRow, ColStart).Value = "Note: 'Total Due (Before Payment)' = Previous Balance + Monthly Charges. 'Outstanding' = Total Due - Amount Paid.";
-            ws.Cell(noteRow, ColStart).Style.Font.Italic = true;
-            ws.Cell(noteRow, ColStart).Style.Font.FontSize = 9;
-            ws.Cell(noteRow, ColStart).Style.Font.FontColor = XLColor.DarkGray;
-            ws.Cell(noteRow, ColStart).Style.Fill.BackgroundColor = XLColor.FromHtml("#F9FAFB");
-            ws.Cell(noteRow, ColStart).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-            ws.Cell(noteRow, ColStart).Style.Alignment.WrapText = true;
-            ws.Cell(noteRow, ColStart).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            ws.Cell(noteRow, ColStart).Style.Border.OutsideBorderColor = ColourBorder;
-            ws.Row(noteRow).Height = GetWrappedRowHeight("Note: 'Total Due (Before Payment)' = Previous Balance + Monthly Charges. 'Outstanding' = Total Due - Amount Paid.", colEnd - ColStart + 1);
-            row++;
-
-            int headerRow = row;
-            WriteTableHeader(ws, row, ColStart, new[]
-            {
-                "Flat No",
-                "Resident Name",
-                "Previous Balance",
-                "Monthly Charges",
-                "Total Due",
-                "Amount Paid",
-                "Outstanding",
-                "Status"
-            });
-            ws.SheetView.FreezeRows(row); // freeze through table header row
-            row++;
-
-            var flatRows = data.FlatDetails ?? new List<FlatDetailDto>();
-            if (flatRows.Count == 0)
-            {
-                row = WriteEmptyTableMessage(ws, row, ColStart, colEnd, "No flat payment data for this period.");
-            }
-            else
-            {
-                int dataStart = row;
-                foreach (var flat in flatRows)
-                {
-                    var outstanding = flat.BalanceAmount;
-                    bool isAlternate = (row - dataStart) % 2 == 1; // Alternate every other row
-
-                    ws.Cell(row, ColStart + 0).Value = flat.FlatNo;
-                    ws.Cell(row, ColStart + 1).Value = GetResidentDisplayName(flat.TenantName, flat.OwnerName);
-                    ws.Cell(row, ColStart + 2).Value = flat.OpeningBalance;   // Previous Balance
-                    ws.Cell(row, ColStart + 3).Value = flat.CurrentBill;      // Monthly Charges
-                    ws.Cell(row, ColStart + 4).Value = flat.TotalDue;         // Total Due
-                    ws.Cell(row, ColStart + 5).Value = flat.CurrentPaid;      // Amount Paid
-                    ws.Cell(row, ColStart + 6).Value = outstanding;           // Outstanding
-                    ws.Range(row, ColStart + 2, row, ColStart + 6).Style.NumberFormat.Format = AmountFormat;
-                    ws.Range(row, ColStart + 2, row, ColStart + 6).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-
-                    if (flat.CurrentPaid > 0)
-                    {
-                        ws.Cell(row, ColStart + 5).Style.Font.FontColor = ColourPaidText;
-                        ws.Cell(row, ColStart + 5).Style.Font.Bold = true;
-                    }
-
-                    if (outstanding > 0)
-                    {
-                        ws.Cell(row, ColStart + 6).Style.Font.FontColor = ColourPendingText;
-                        ws.Cell(row, ColStart + 6).Style.Font.Bold = true;
-                    }
-                    else if (outstanding < 0)
-                    {
-                        ws.Cell(row, ColStart + 6).Style.Font.FontColor = ColourPaidText;
-                        ws.Cell(row, ColStart + 6).Style.Font.Bold = true;
-                    }
-
-                    var statusCell = ws.Cell(row, ColStart + 7);
-                    statusCell.Value = FormatMonthlyStatus(flat.Status);
-                    statusCell.Style.Font.Bold = true;
-                    statusCell.Style.Font.FontColor = GetMonthlyStatusColor(flat.Status, outstanding);
-                    statusCell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-
-                    ApplyRowBorder(ws, row, ColStart, colEnd, isAlternate);
-                    row++;
-                }
-                int dataEnd = row - 1;
-
-                if (dataEnd >= dataStart)
-                {
-                    // Previous Balance (col+2) and Total Due (col+4) are not additive across flats — omit from totals.
-                    ApplyTotalRow(ws, row, ColStart, colEnd, new Dictionary<int, string>
-                    {
-                        [ColStart + 3] = $"SUM({ws.Cell(dataStart, ColStart + 3).Address}:{ws.Cell(dataEnd, ColStart + 3).Address})",
-                        [ColStart + 5] = $"SUM({ws.Cell(dataStart, ColStart + 5).Address}:{ws.Cell(dataEnd, ColStart + 5).Address})",
-                        [ColStart + 6] = $"SUM({ws.Cell(dataStart, ColStart + 6).Address}:{ws.Cell(dataEnd, ColStart + 6).Address})",
-                    });
-                    ws.Range(row, ColStart + 3, row, ColStart + 3).Style.NumberFormat.Format = AmountFormat;
-                    ws.Range(row, ColStart + 3, row, ColStart + 3).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    ws.Range(row, ColStart + 5, row, ColStart + 6).Style.NumberFormat.Format = AmountFormat;
-                    ws.Range(row, ColStart + 5, row, ColStart + 6).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    row++;
-                }
-            }
-
-            var otherIncomeRows = (data.IncomeDetails ?? new List<IncomeDetailDto>())
-                .OrderBy(i => i.DatePaid)
-                .ThenBy(i => i.CategoryName)
-                .ToList();
-
-            if (otherIncomeRows.Count > 0)
-            {
-                row += 2;
-                const int incomeColEnd = ColStart + 5; // columns C:H
-                var incomeHeaderRow = row;
-                ws.Range(row, ColStart, row, incomeColEnd).Merge();
-                var incomeTitle = "Society Other Income Details (Not Maintenance Dues)";
-                ws.Cell(row, ColStart).Value = incomeTitle;
-                ws.Cell(row, ColStart).Style.Font.Bold = true;
-                ws.Cell(row, ColStart).Style.Font.FontColor = XLColor.White;
-                ws.Cell(row, ColStart).Style.Fill.BackgroundColor = ColourSectionBg;
-                ws.Cell(row, ColStart).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-                ws.Cell(row, ColStart).Style.Alignment.WrapText = true;
-                ws.Cell(row, ColStart).Style.Border.OutsideBorder = XLBorderStyleValues.Medium;
-                ws.Cell(row, ColStart).Style.Border.OutsideBorderColor = ColourBorderDark;
-                ws.Row(row).Height = GetWrappedRowHeight(incomeTitle, incomeColEnd - ColStart + 1, 30);
+                var own = entries.Where(e => IsIn(e, month)).ToList();
+                decimal maintenance = Sum(own, MoneyEntryDto.Maintenance), income = Sum(own, MoneyEntryDto.Income), spent = Sum(own, MoneyEntryDto.Expense);
+                Text(ws, row, 1, MonthYear(month));
+                Money(ws, row, 2, left);
+                Money(ws, row, 3, maintenance);
+                Money(ws, row, 4, income);
+                Money(ws, row, 5, spent);
+                left += maintenance + income - spent;
+                Money(ws, row, 6, left, bold: true);
                 row++;
+            }
+            row = Total(ws, row, 6, (2, start), (3, Sum(entries, MoneyEntryDto.Maintenance)), (4, Sum(entries, MoneyEntryDto.Income)), (5, Sum(entries, MoneyEntryDto.Expense)), (6, left));
+            SpentOn(ws, row + 1, 2, entries);
 
-                WriteTableHeader(ws, row, ColStart, new[] { "Flat No", "Owner / Tenant", "Date", "Category", "Description", "Amount" });
-                int incomeDataStart = row + 1;
-                int incomeDataEnd = incomeDataStart - 1;
+            var width = months.Count + 5;
+            ws = NewSheet(workbook, "Payments", accounts.SocietyName, $"Maintenance paid, {title}", [10, 18, .. months.Select(_ => 13d), 13, 13, 13], landscape: true);
+            row = TableHeader(ws, FirstRow, ["Flat", "Name", .. months.Select(m => m.ToString("MMM yy", CultureInfo.InvariantCulture)), "Paid", "Old balance", "Still to pay"]);
+            ws.SheetView.Freeze(FirstRow, 2);
+            var periods = months.Select(m => m.ToString("yyyy-MM", CultureInfo.InvariantCulture)).ToList();
+            var bills = accounts.Bills.Where(b => periods.Contains(b.Period)).ToList();
+            var older = accounts.Bills.Where(b => string.CompareOrdinal(b.Period, firstMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture)) < 0).ToList();
+            foreach (var flat in bills.Concat(older.Where(b => b.Amount != b.Paid)).GroupBy(b => (b.FlatNo, b.Name)).OrderBy(g => g.Key.FlatNo, FlatOrder.Instance))
+            {
+                FlatAndName(ws, row, flat.Key.FlatNo, flat.Key.Name);
+                for (var i = 0; i < periods.Count; i++)
+                {
+                    var bill = flat.FirstOrDefault(b => b.Period == periods[i]);
+                    if (bill == null)
+                    {
+                        Text(ws, row, 3 + i, "");
+                        continue;
+                    }
+                    Money(ws, row, 3 + i, bill.Paid);
+                    if (bill.Paid >= bill.Amount) ws.Cell(row, 3 + i).Style.Fill.BackgroundColor = LightGold;
+                    else ws.Cell(row, 3 + i).Style.Font.FontColor = Red;
+                }
+                Money(ws, row, width - 2, flat.Where(bills.Contains).Sum(b => b.Paid), bold: true);
+                Money(ws, row, width - 1, flat.Where(older.Contains).Sum(b => b.Amount - b.Paid));
+                Money(ws, row, width, flat.Sum(b => b.Amount - b.Paid), bold: true);
                 row++;
-
-                foreach (var income in otherIncomeRows)
-                {
-                    bool isAlternate = (row - incomeDataStart) % 2 == 1;
-                    ws.Cell(row, ColStart).Value = string.IsNullOrWhiteSpace(income.FlatNo) ? "-" : income.FlatNo;
-                    // Prefer tenant name (if present) for the resident column, else fallback to owner name
-                    var resident = string.IsNullOrWhiteSpace(income.TenantName)
-                        ? (string.IsNullOrWhiteSpace(income.OwnerName) ? "-" : income.OwnerName)
-                        : income.TenantName;
-                    ws.Cell(row, ColStart + 1).Value = resident;
-                    ws.Cell(row, ColStart + 2).Value = income.DatePaid.ToDateTime(TimeOnly.FromTimeSpan(TimeSpan.Zero));
-                    ws.Cell(row, ColStart + 2).Style.DateFormat.Format = "dd-mmm-yyyy";
-                    ws.Cell(row, ColStart + 3).Value = income.CategoryName;
-                    ws.Cell(row, ColStart + 4).Value = string.IsNullOrWhiteSpace(income.Description) ? "-" : income.Description;
-                    ws.Cell(row, ColStart + 4).Style.Alignment.WrapText = true;
-                    ws.Cell(row, ColStart + 4).Style.Alignment.Vertical = XLAlignmentVerticalValues.Top;
-                    ws.Cell(row, ColStart + 5).Value = income.Amount;
-                    ws.Cell(row, ColStart + 5).Style.NumberFormat.Format = AmountFormat;
-                    ws.Cell(row, ColStart + 5).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    ApplyRowBorder(ws, row, ColStart, incomeColEnd, isAlternate);
-                    incomeDataEnd = row;
-                    row++;
-                }
-
-                if (incomeDataEnd >= incomeDataStart)
-                {
-                    var total = otherIncomeRows.Sum(i => i.Amount);
-                    ApplyTotalRow(ws, row, ColStart, incomeColEnd, new Dictionary<int, string>
-                    {
-                        [ColStart + 5] = $"SUM({ws.Cell(incomeDataStart, ColStart + 5).Address}:{ws.Cell(incomeDataEnd, ColStart + 5).Address})",
-                    });
-                    ws.Cell(row, ColStart + 5).Value = total;
-                    ws.Cell(row, ColStart + 5).Style.NumberFormat.Format = AmountFormat;
-                    ws.Cell(row, ColStart + 5).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    row++;
-                }
-
-                ws.Range(incomeHeaderRow, ColStart, row - 1, incomeColEnd).SetAutoFilter();
-                ApplyPreferredColumnWidths(ws, new Dictionary<int, double>
-                {
-                    [ColStart + 0] = 12,
-                    [ColStart + 1] = 28,
-                    [ColStart + 2] = 16,
-                    [ColStart + 3] = 22,
-                    [ColStart + 4] = 38,
-                    [ColStart + 5] = 22,
-                });
             }
+            row = Total(ws, row, width,
+                [.. periods.Select((p, i) => (3 + i, bills.Where(b => b.Period == p).Sum(b => b.Paid))), (width - 2, bills.Sum(b => b.Paid)), (width - 1, older.Sum(b => b.Amount - b.Paid)), (width, bills.Concat(older).Sum(b => b.Amount - b.Paid))]);
+            Note(ws, row, width, "Yellow is fully paid. Red is not paid or only part paid. Each amount is for the bill of that month, paid on any date.");
+            OtherIncome(ws, row + 2, width, entries);
 
-            //if (flatRows.Count > 0)
-            //{
-            //    ws.Range(headerRow, ColStart, row - 1, colEnd).SetAutoFilter();
-            //}
-            FinalizeSheet(ws, ColStart, colEnd);
-            ApplyPreferredColumnWidths(ws, new Dictionary<int, double>
-            {
-                [ColStart + 0] = 12, // Flat No
-                [ColStart + 1] = 30, // Resident Name
-                [ColStart + 2] = 20, // Previous Balance
-                [ColStart + 3] = 20, // Monthly Charges
-                [ColStart + 4] = 30, // Total Due
-                [ColStart + 5] = 20, // Amount Paid
-                [ColStart + 6] = 20, // Outstanding
-                [ColStart + 7] = 16, // Status
-            });
+            ExpensesSheet(workbook, accounts.SocietyName, $"Spent, {title}", entries);
+            return Save(workbook);
         }
 
-        private static string FormatMonthlyStatus(string? status)
-        {
-            if (string.IsNullOrWhiteSpace(status))
-                return "-";
+        // ── Parts that both files share ──────────────────────────────────────
 
-            var normalized = status.Trim().Replace("_", " ");
-            return string.Join(' ', normalized
-                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Select(part => char.ToUpperInvariant(part[0]) + part[1..].ToLowerInvariant()));
+        private static void ExpensesSheet(XLWorkbook workbook, string society, string title, List<MoneyEntryDto> entries)
+        {
+            var ws = NewSheet(workbook, "Expenses", society, title, [14, 20, 34, 14]);
+            var row = TableHeader(ws, FirstRow, ["Date", "For", "Note", "Amount"], textColumns: 3);
+            ws.SheetView.FreezeRows(FirstRow);
+            var expenses = entries.Where(e => e.Kind == MoneyEntryDto.Expense).OrderBy(e => e.Date).ToList();
+            foreach (var expense in expenses)
+            {
+                Date(ws, row, 1, expense.Date);
+                Text(ws, row, 2, expense.Type);
+                Text(ws, row, 3, expense.Note);
+                Money(ws, row, 4, expense.Amount);
+                row++;
+            }
+            Total(ws, row, 4, (4, expenses.Sum(e => e.Amount)));
         }
 
-        private static XLColor GetMonthlyStatusColor(string? status, decimal closingBalance)
+        /// <summary>What was spent on each type, biggest first.</summary>
+        private static void SpentOn(IXLWorksheet ws, int row, int columns, List<MoneyEntryDto> entries)
         {
-            var normalized = (status ?? string.Empty).Trim().ToUpperInvariant();
-
-            if (normalized.Contains("ADVANCE") || normalized.Contains("PAID") || closingBalance < 0)
-                return ColourPaidText;
-
-            if (normalized.Contains("PARTIAL") || normalized.Contains("PENDING") || normalized.Contains("UNPAID") || normalized.Contains("DUE") || normalized.Contains("ARREAR") || closingBalance > 0)
-                return ColourPendingText;
-
-            return XLColor.Black;
+            row = Heading(ws, row, columns, "Spent on");
+            foreach (var type in entries.Where(e => e.Kind == MoneyEntryDto.Expense).GroupBy(e => e.Type).OrderByDescending(g => g.Sum(e => e.Amount)))
+                row = NameAndAmount(ws, row, type.Key ?? "Other", type.Sum(e => e.Amount));
         }
 
-        private static void BuildMonthlyExpensesSheet(XLWorkbook wb, MonthlyReportDto data)
+        /// <summary>Lift charges, parking and so on, below the flats. Nothing when there is none.</summary>
+        private static void OtherIncome(IXLWorksheet ws, int row, int columns, List<MoneyEntryDto> entries)
         {
-            // Data cols: C(3)=Date D(4)=Category E(5)=Description F(6)=Amount; title/headers span C:H for visual balance
-            const int colEnd = ColStart + 5; // column H (used for title & section headers)
-            const int dataColEnd = ColStart + 3; // column F (used for data rows & total)
-            var ws = wb.AddWorksheet("Expenses");
-            SetSheetDefaults(ws);
-            int row = 1;
-
-            row = WriteReportTitle(ws, row, ColStart, colEnd, data.SocietyName, $"Expenses - {data.PeriodLabel}");
-
-            int headerRow = row;
-            WriteTableHeader(ws, row, ColStart, new[] { "Date", "Category", "Description", "Amount" });
-            ws.SheetView.FreezeRows(row); // freeze through table header row
-            row++;
-
-            var expenses = (data.Expenses ?? new List<ExpenseDto>())
-                .OrderBy(e => e.DateIncurred)
-                .ThenBy(e => e.CategoryName)
-                .ToList();
-
-            if (expenses.Count == 0)
+            var income = entries.Where(e => e.Kind == MoneyEntryDto.Income).OrderBy(e => e.Date).ToList();
+            if (income.Count == 0) return;
+            row = Heading(ws, row, columns, "Other income");
+            foreach (var entry in income)
             {
-                row = WriteEmptyTableMessage(ws, row, ColStart, dataColEnd, "No expense entries recorded for this period.");
+                Text(ws, row, 1, entry.FlatNo ?? "-");
+                Text(ws, row, 2, entry.Type);
+                Date(ws, row, 3, entry.Date);
+                Money(ws, row, 4, entry.Amount);
+                Text(ws, row, 5, entry.Note, columns: columns - 4);
+                ws.Cell(row, 5).Style.Alignment.Indent = 1;
+                row++;
             }
-            else
-            {
-                int dataStart = row;
-                foreach (var exp in expenses)
-                {
-                    bool isAlternate = (row - dataStart) % 2 == 1; // Alternate every other row
-
-                    ws.Cell(row, ColStart).Value = exp.DateIncurred.ToDateTime(TimeOnly.MinValue);
-                    ws.Cell(row, ColStart).Style.DateFormat.Format = "dd-mmm-yyyy";
-                    ws.Cell(row, ColStart + 1).Value = exp.CategoryName;
-                    ws.Cell(row, ColStart + 2).Value = string.IsNullOrWhiteSpace(exp.Description) ? "-" : exp.Description;
-                    ws.Cell(row, ColStart + 2).Style.Alignment.WrapText = true;
-                    ws.Cell(row, ColStart + 2).Style.Alignment.Vertical = XLAlignmentVerticalValues.Top;
-                    ws.Cell(row, ColStart + 3).Value = exp.TotalAmount;
-                    ws.Cell(row, ColStart + 3).Style.NumberFormat.Format = AmountFormat;
-                    ws.Cell(row, ColStart + 3).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    ApplyRowBorder(ws, row, ColStart, dataColEnd, isAlternate);
-                    row++;
-                }
-                int dataEnd = row - 1;
-
-                if (dataEnd >= dataStart)
-                {
-                    // Compute explicit total to ensure the value is visible in the generated file
-                    var total = expenses.Sum(e => e.TotalAmount);
-                    ApplyTotalRow(ws, row, ColStart, dataColEnd, new Dictionary<int, string>
-                    {
-                        // keep a formula for Excel if desired, but we'll overwrite it with the computed value
-                        [ColStart + 3] = $"SUM({ws.Cell(dataStart, ColStart + 3).Address}:{ws.Cell(dataEnd, ColStart + 3).Address})",
-                    });
-                    // Overwrite formula with computed numeric value so the amount always shows
-                    ws.Cell(row, ColStart + 3).Value = total;
-                    ws.Cell(row, ColStart + 3).Style.NumberFormat.Format = AmountFormat;
-                    ws.Cell(row, ColStart + 3).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    row++;
-                }
-
-                ws.Range(headerRow, ColStart, row - 1, dataColEnd).SetAutoFilter();
-            }
-
-            FinalizeSheet(ws, ColStart, colEnd);
-            ApplyPreferredColumnWidths(ws, new Dictionary<int, double>
-            {
-                [ColStart + 0] = 14, // Date
-                [ColStart + 1] = 22, // Category
-                [ColStart + 2] = 50, // Description
-                [ColStart + 3] = 16, // Amount
-            });
+            Total(ws, row, columns, (4, income.Sum(e => e.Amount)));
         }
 
-        // ─────────────────────────────────────────────────────────────────────
-        // Yearly sheet builders
-        // ─────────────────────────────────────────────────────────────────────
+        // ── Money ────────────────────────────────────────────────────────────
 
-        private static void BuildYearlyOverviewSheet(XLWorkbook wb, YearlyReportDto data)
+        private static decimal Sum(List<MoneyEntryDto> entries, string kind) => entries.Where(e => e.Kind == kind).Sum(e => e.Amount);
+
+        private static decimal MoneyBefore(AccountsDto accounts, DateOnly day) => accounts.OpeningFund
+            + accounts.Entries.Where(e => DateOnly.FromDateTime(e.Date) < day).Sum(e => e.Kind == MoneyEntryDto.Expense ? -e.Amount : e.Amount);
+
+        private static bool IsIn(MoneyEntryDto entry, DateOnly month) => entry.Date.Year == month.Year && entry.Date.Month == month.Month;
+
+        private static string MonthYear(DateOnly month) => month.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+        private static string Day(DateOnly day) => day.ToString("d MMMM", CultureInfo.InvariantCulture);
+
+        // ── Cells ────────────────────────────────────────────────────────────
+
+        private static IXLWorksheet NewSheet(XLWorkbook workbook, string name, string society, string title, double[] widths, bool landscape = false)
         {
-            // Content occupies C(3)–G(7): label col C, value col D, headers/alerts span C:G
-            const int colEnd = ColStart + 4; // column G
-            var ws = wb.AddWorksheet("Overview");
-            SetSheetDefaults(ws);
-            int row = 1;
-
-            row = WriteReportTitle(ws, row, ColStart, colEnd, data.SocietyName, $"Annual Report - {data.YearLabel}");
-            ws.SheetView.FreezeRows(2); // freeze branded title rows 1-2
-
-            row += 1;
-
-            // Fund Position
-            row = WriteSectionHeader(ws, row, ColStart, colEnd, "Fund Position");
-            row = WriteKvRow(ws, row, ColStart, "Opening Balance", data.FundPosition.OpeningBalance, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Total Billed", data.FundPosition.TotalBilled, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Collected for This Year's Bills", data.FundPosition.TotalCollected, isAmount: true, valueColor: ColourPaidText);
-            row = WriteKvRow(ws, row, ColStart, "All Money Received", data.FundPosition.CashReceived, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Total Expenses", data.FundPosition.TotalExpenses, isAmount: true);
-            row = WriteKvRow(ws, row, ColStart, "Closing Balance", data.FundPosition.ClosingBalance, isAmount: true, bold: true, highlight: true);
-            row++;
-
-            // Alerts
-            row = WriteSectionHeader(ws, row, ColStart, colEnd, "Alerts");
-            if (data.Alerts?.Count > 0)
-            {
-                foreach (var alert in data.Alerts)
-                    row = WriteAlertRow(ws, row, ColStart, colEnd, alert, isWarning: true);
-            }
-            else
-            {
-                row = WriteAlertRow(ws, row, ColStart, colEnd, "All payments completed", isWarning: false);
-            }
-            row++;
-
-            // Summary
-            if (!string.IsNullOrWhiteSpace(data.Summary))
-            {
-                row = WriteSectionHeader(ws, row, ColStart, colEnd, "Summary");
-                ws.Range(row, ColStart, row, colEnd).Merge();
-                ws.Cell(row, ColStart).Value = data.Summary;
-                ws.Cell(row, ColStart).Style.Fill.BackgroundColor = XLColor.FromHtml("#F0FDF4");
-                ws.Cell(row, ColStart).Style.Alignment.WrapText = true;
-                ws.Cell(row, ColStart).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-                ws.Cell(row, ColStart).Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-                ws.Cell(row, ColStart).Style.Font.FontSize = DataSize;
-                ws.Cell(row, ColStart).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-                ws.Cell(row, ColStart).Style.Border.OutsideBorderColor = ColourBorder;
-                ws.Row(row).Height = 40;
-                row += 2;
-            }
-
-            FinalizeSheet(ws, ColStart, colEnd);
-            ApplyPreferredColumnWidths(ws, new Dictionary<int, double>
-            {
-                [ColStart + 0] = 34, // Label
-                [ColStart + 1] = 20, // Value
-            });
-        }
-
-        private static void BuildYearlyMonthlySummarySheet(XLWorkbook wb, YearlyReportDto data)
-        {
-            // C(3)=Month D(4)=Billed E(5)=Collected F(6)=Expenses G(7)=Net H(8)=Status
-            const int colEnd = ColStart + 5; // column H
-            var ws = wb.AddWorksheet("Monthly Summary");
-            SetSheetDefaults(ws);
-            ws.PageSetup.PageOrientation = XLPageOrientation.Landscape; // Landscape for wider table
-            int row = 1;
-
-            row = WriteReportTitle(ws, row, ColStart, colEnd, data.SocietyName, $"Monthly Summary - {data.YearLabel}");
-
-            int headerRow = row;
-            WriteTableHeader(ws, row, ColStart, new[] { "Month", "Billed", "Collected", "Expenses", "Net", "Status" });
-            ws.SheetView.FreezeRows(row); // freeze through table header row
-            row++;
-
-            var monthlySummary = data.MonthSummary ?? new List<MonthSummaryDto>();
-            if (monthlySummary.Count == 0)
-            {
-                row = WriteEmptyTableMessage(ws, row, ColStart, colEnd, "No monthly summary data for this year.");
-            }
-            else
-            {
-                int dataStart = row;
-                foreach (var m in monthlySummary)
-                {
-                    bool isAlternate = (row - dataStart) % 2 == 1; // Alternate every other row
-
-                    ws.Cell(row, ColStart + 0).Value = m.MonthLabel;
-                    ws.Cell(row, ColStart + 1).Value = m.Billed;
-                    ws.Cell(row, ColStart + 2).Value = m.Collected;
-                    ws.Cell(row, ColStart + 3).Value = m.Expenses;
-                    ws.Cell(row, ColStart + 4).Value = m.Net;
-                    ws.Range(row, ColStart + 1, row, ColStart + 4).Style.NumberFormat.Format = AmountFormat;
-                    ws.Range(row, ColStart + 1, row, ColStart + 4).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-
-                    ws.Cell(row, ColStart + 4).Style.Font.Bold = true;
-
-                    // Use MonthStatus from SQL if present; fall back to deriving from Net
-                    var rawStatus = m.MonthStatus?.Trim().ToLowerInvariant();
-                    bool isSurplus = rawStatus == "surplus" || (rawStatus == null && m.Net >= 0);
-                    var statusCell = ws.Cell(row, ColStart + 5);
-                    statusCell.Value = isSurplus ? "Surplus" : "Deficit";
-                    statusCell.Style.Font.Bold = true;
-                    statusCell.Style.Font.FontColor = isSurplus ? ColourPaidText : ColourPendingText;
-                    statusCell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-
-                    ApplyRowBorder(ws, row, ColStart, colEnd, isAlternate);
-                    row++;
-                }
-                int dataEnd = row - 1;
-
-                if (dataEnd >= dataStart)
-                {
-                    // Billed (col+1), Collected (col+2), Expenses (col+3), Net (col+4) are summable
-                    ApplyTotalRow(ws, row, ColStart, colEnd, new Dictionary<int, string>
-                    {
-                        [ColStart + 1] = $"SUM({ws.Cell(dataStart, ColStart + 1).Address}:{ws.Cell(dataEnd, ColStart + 1).Address})",
-                        [ColStart + 2] = $"SUM({ws.Cell(dataStart, ColStart + 2).Address}:{ws.Cell(dataEnd, ColStart + 2).Address})",
-                        [ColStart + 3] = $"SUM({ws.Cell(dataStart, ColStart + 3).Address}:{ws.Cell(dataEnd, ColStart + 3).Address})",
-                        [ColStart + 4] = $"SUM({ws.Cell(dataStart, ColStart + 4).Address}:{ws.Cell(dataEnd, ColStart + 4).Address})",
-                    });
-                    ws.Range(row, ColStart + 1, row, ColStart + 4).Style.NumberFormat.Format = AmountFormat;
-                    ws.Range(row, ColStart + 1, row, ColStart + 4).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    row++;
-                }
-
-                ws.Range(headerRow, ColStart, row - 1, colEnd).SetAutoFilter();
-            }
-            FinalizeSheet(ws, ColStart, colEnd);
-            ApplyPreferredColumnWidths(ws, new Dictionary<int, double>
-            {
-                [ColStart + 0] = 20, // Month
-                [ColStart + 1] = 14, // Billed
-                [ColStart + 2] = 14, // Collected
-                [ColStart + 3] = 14, // Expenses
-                [ColStart + 4] = 14, // Net
-                [ColStart + 5] = 12, // Status
-            });
-        }
-
-        private static void BuildYearlyExpensesSheet(XLWorkbook wb, YearlyReportDto data)
-        {
-            // Data cols: C(3)=Date D(4)=Category E(5)=Description F(6)=Amount; title/headers span C:H for visual balance
-            const int colEnd = ColStart + 5; // column H (used for title & section headers)
-            const int dataColEnd = ColStart + 3; // column F (used for data rows & total)
-            var ws = wb.AddWorksheet("Expenses");
-            SetSheetDefaults(ws);
-            int row = 1;
-
-            row = WriteReportTitle(ws, row, ColStart, colEnd, data.SocietyName, $"Expenses - {data.YearLabel}");
-
-            int headerRow = row;
-            WriteTableHeader(ws, row, ColStart, new[] { "Date", "Category", "Description", "Amount" });
-            ws.SheetView.FreezeRows(row); // freeze through table header row
-            row++;
-
-            var expenses = (data.Expenses ?? new List<ExpenseDto>())
-                .OrderBy(e => e.DateIncurred)
-                .ThenBy(e => e.CategoryName)
-                .ToList();
-
-            if (expenses.Count == 0)
-            {
-                row = WriteEmptyTableMessage(ws, row, ColStart, dataColEnd, "No expense entries recorded for this year.");
-            }
-            else
-            {
-                int dataStart = row;
-                foreach (var exp in expenses)
-                {
-                    bool isAlternate = (row - dataStart) % 2 == 1; // Alternate every other row
-
-                    ws.Cell(row, ColStart).Value = exp.DateIncurred.ToDateTime(TimeOnly.MinValue);
-                    ws.Cell(row, ColStart).Style.DateFormat.Format = "dd-mmm-yyyy";
-                    ws.Cell(row, ColStart + 1).Value = exp.CategoryName;
-                    ws.Cell(row, ColStart + 2).Value = string.IsNullOrWhiteSpace(exp.Description) ? "-" : exp.Description;
-                    ws.Cell(row, ColStart + 2).Style.Alignment.WrapText = true;
-                    ws.Cell(row, ColStart + 2).Style.Alignment.Vertical = XLAlignmentVerticalValues.Top;
-                    ws.Cell(row, ColStart + 3).Value = exp.TotalAmount;
-                    ws.Cell(row, ColStart + 3).Style.NumberFormat.Format = AmountFormat;
-                    ws.Cell(row, ColStart + 3).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    ApplyRowBorder(ws, row, ColStart, dataColEnd, isAlternate);
-                    row++;
-                }
-                int dataEnd = row - 1;
-
-                if (dataEnd >= dataStart)
-                {
-                    // Compute explicit total to ensure the value is visible in the generated file
-                    var total = expenses.Sum(e => e.TotalAmount);
-                    ApplyTotalRow(ws, row, ColStart, dataColEnd, new Dictionary<int, string>
-                    {
-                        // keep a formula for Excel if desired, but we'll overwrite it with the computed value
-                        [ColStart + 3] = $"SUM({ws.Cell(dataStart, ColStart + 3).Address}:{ws.Cell(dataEnd, ColStart + 3).Address})",
-                    });
-                    // Overwrite formula with computed numeric value so the amount always shows
-                    ws.Cell(row, ColStart + 3).Value = total;
-                    ws.Cell(row, ColStart + 3).Style.NumberFormat.Format = AmountFormat;
-                    ws.Cell(row, ColStart + 3).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-                    row++;
-                }
-
-                ws.Range(headerRow, ColStart, row - 1, dataColEnd).SetAutoFilter();
-            }
-
-            FinalizeSheet(ws, ColStart, colEnd);
-            ApplyPreferredColumnWidths(ws, new Dictionary<int, double>
-            {
-                [ColStart + 0] = 14, // Date
-                [ColStart + 1] = 22, // Category
-                [ColStart + 2] = 50, // Description
-                [ColStart + 3] = 16, // Amount
-            });
-        }
-
-        // ─────────────────────────────────────────────────────────────────────
-        // Shared helpers
-        // ─────────────────────────────────────────────────────────────────────
-
-        private static void SetSheetDefaults(IXLWorksheet ws)
-        {
-            ws.Style.Font.FontName = FontName;
-            ws.Style.Font.FontSize = DataSize;
-
-            // Enhanced print settings for professional appearance
+            var ws = workbook.AddWorksheet(name);
+            ws.Style.Font.FontName = "Arial";
+            ws.Style.Font.FontSize = 11;
+            ws.ShowGridLines = false;
+            ws.RowHeight = 18;
             ws.PageSetup.PaperSize = XLPaperSize.A4Paper;
-            ws.PageSetup.CenterHorizontally = true;
-            ws.PageSetup.CenterVertically = false;
-            ws.PageSetup.PageOrientation = XLPageOrientation.Portrait;
-            ws.PageSetup.FitToPages(1, 0); // fit to 1 page wide, unlimited height
-            ws.PageSetup.Margins.Top = 0.5;
-            ws.PageSetup.Margins.Bottom = 0.5;
-            ws.PageSetup.Margins.Left = 0.5;
-            ws.PageSetup.Margins.Right = 0.5;
-            ws.PageSetup.Margins.Header = 0.3;
-            ws.PageSetup.Margins.Footer = 0.3;
-            ws.PageSetup.PrintAreas.Clear();
-            ws.ShowGridLines = false; // Hide grid lines for cleaner appearance
+            ws.PageSetup.PageOrientation = landscape ? XLPageOrientation.Landscape : XLPageOrientation.Portrait;
+            ws.PageSetup.FitToPages(1, 0); // one page wide, as long as needed
+            ws.PageSetup.Footer.Center.AddText("Made with FlatLedger");
+            for (var i = 0; i < widths.Length; i++)
+                ws.Column(i + 1).Width = widths[i];
+
+            ws.Cell(1, 1).Value = society;
+            ws.Cell(2, 1).Value = title;
+            var top = ws.Range(1, 1, 2, widths.Length);
+            top.Style.Fill.BackgroundColor = DeepGreen;
+            top.Style.Font.FontColor = XLColor.White;
+            top.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            ws.Cell(1, 1).Style.Font.FontSize = 16;
+            ws.Cell(1, 1).Style.Font.Bold = true;
+            ws.Row(1).Height = 30;
+            ws.Row(2).Height = 20;
+            return ws;
         }
 
-        /// Writes a two-row branded title block (society name + subtitle). Returns next row.
-        private static int WriteReportTitle(IXLWorksheet ws, int row, int colStart, int colEnd,
-            string societyName, string subtitle)
+        private static int Heading(IXLWorksheet ws, int row, int columns, string title)
         {
-            var displaySocietyName = string.IsNullOrWhiteSpace(societyName)
-                ? "Society"
-                : $"{BuildingIcon} {societyName.Trim()}";
-
-            // Row 1: Society Name — merged C:colEnd
-            ws.Range(row, colStart, row, colEnd).Merge();
-            var titleCell = ws.Cell(row, colStart);
-            titleCell.Value = displaySocietyName;
-            titleCell.Style.Font.FontSize = TitleFontSize;
-            titleCell.Style.Font.Bold = true;
-            titleCell.Style.Font.FontColor = XLColor.White;
-            titleCell.Style.Fill.BackgroundColor = ColourHeaderBg;
-            titleCell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            titleCell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-            titleCell.Style.Alignment.WrapText = true;
-            titleCell.Style.Border.OutsideBorder = XLBorderStyleValues.Medium;
-            titleCell.Style.Border.OutsideBorderColor = ColourBorderDark;
-            ws.Row(row).Height = GetWrappedRowHeight(displaySocietyName, colEnd - colStart + 1, 38);
-            row++;
-
-            // Row 2: Subtitle — merged C:colEnd
-            ws.Range(row, colStart, row, colEnd).Merge();
-            var subCell = ws.Cell(row, colStart);
-            subCell.Value = subtitle;
-            subCell.Style.Font.FontSize = SubtitleSize;
-            subCell.Style.Font.Bold = true;
-            subCell.Style.Font.FontColor = XLColor.White;
-            subCell.Style.Fill.BackgroundColor = ColourSectionBg;
-            subCell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-            subCell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-            subCell.Style.Alignment.WrapText = true;
-            subCell.Style.Border.OutsideBorder = XLBorderStyleValues.Medium;
-            subCell.Style.Border.OutsideBorderColor = ColourBorderDark;
-            ws.Row(row).Height = GetWrappedRowHeight(subtitle, colEnd - colStart + 1, 28);
-            row += 2; // blank spacing after title
-
-            return row;
-        }
-
-        private static int WriteReportMetadata(IXLWorksheet ws, int row, int colStart, int colEnd, string societyName, string periodLabel, string reportType)
-        {
-            var metadataText = $"{reportType} • {societyName} • {periodLabel} • Exported: {DateTime.Now:dd MMM yyyy, HH:mm}";
-            ws.Range(row, colStart, row, colEnd).Merge();
-            var cell = ws.Cell(row, colStart);
-            cell.Value = metadataText;
-            cell.Style.Font.FontSize = 9;
-            cell.Style.Font.Italic = true;
-            cell.Style.Font.FontColor = XLColor.DarkGray;
-            cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#F9FAFB");
-            cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-            cell.Style.Alignment.WrapText = true;
-            cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            cell.Style.Border.OutsideBorderColor = ColourBorder;
-            ws.Row(row).Height = 26;
-            return row + 1;
-        }
-
-        private static int WriteEmptyTableMessage(IXLWorksheet ws, int row, int colStart, int colEnd, string message)
-        {
-            ws.Range(row, colStart, row, colEnd).Merge();
-            var cell = ws.Cell(row, colStart);
-            cell.Value = message;
-            cell.Style.Font.Bold = true;
-            cell.Style.Font.FontColor = ColourPendingText;
-            cell.Style.Fill.BackgroundColor = ColourPendingBg;
-            cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-            cell.Style.Alignment.WrapText = true;
-            cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            cell.Style.Border.OutsideBorderColor = ColourBorder;
-            ws.Row(row).Height = GetWrappedRowHeight(message, colEnd - colStart + 1, 26);
-            return row + 1;
-        }
-
-        private static double GetWrappedRowHeight(string text, int mergedColumnCount, double minimumHeight = 24)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-                return minimumHeight;
-
-            var columnWidthFactor = Math.Max(16, mergedColumnCount * 10.5);
-            var estimatedLines = Math.Max(1, (int)Math.Ceiling(text.Length / (double)columnWidthFactor));
-            return Math.Max(minimumHeight, estimatedLines * 15.5 + 8);
-        }
-
-        private static void WriteReportFooter(IXLWorksheet ws, int colStart, int colEnd, string note)
-        {
-            var lastRow = ws.LastRowUsed();
-            var footerRow = lastRow is null ? 1 : lastRow.RowNumber() + 1;
-            ws.Range(footerRow, colStart, footerRow, colEnd).Merge();
-            var cell = ws.Cell(footerRow, colStart);
-            cell.Value = note;
-            cell.Style.Font.FontSize = 9;
-            cell.Style.Font.Italic = true;
-            cell.Style.Font.FontColor = XLColor.DarkGray;
-            cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#F9FAFB");
-            cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-            cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            cell.Style.Border.OutsideBorderColor = ColourBorder;
-            ws.Row(footerRow).Height = 18;
-        }
-
-        private static string GetResidentDisplayName(string? tenantName, string? ownerName)
-        {
-            if (!string.IsNullOrWhiteSpace(tenantName)) return tenantName.Trim();
-            if (!string.IsNullOrWhiteSpace(ownerName)) return ownerName.Trim();
-            return "-";
-        }
-
-        private static int WriteSectionHeader(IXLWorksheet ws, int row, int colStart, int colEnd, string title)
-        {
-            ws.Range(row, colStart, row, colEnd).Merge();
-            var cell = ws.Cell(row, colStart);
-            cell.Value = title;
-            cell.Style.Font.FontSize = SectionSize;
-            cell.Style.Font.Bold = true;
-            cell.Style.Font.FontColor = ColourWhite;
-            cell.Style.Fill.BackgroundColor = ColourSectionBg;
-            cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-            cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-            cell.Style.Alignment.WrapText = true;
-            cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            cell.Style.Border.OutsideBorderColor = ColourBorderDark;
-            ws.Row(row).Height = GetWrappedRowHeight(title, colEnd - colStart + 1, 28);
-            return row + 1;
-        }
-
-        private static int WriteKvRow(IXLWorksheet ws, int row, int colStart, string key, object value, bool isAmount = false, XLColor? valueColor = null, bool bold = false, bool highlight = false)
-        {
-            ws.Cell(row, colStart).Value = key;
-            ws.Cell(row, colStart).Style.Font.Bold = true;
-            ws.Cell(row, colStart).Style.Fill.BackgroundColor = highlight ? ColourHighlightBg : ColourLightBg;
-            ws.Cell(row, colStart).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            ws.Cell(row, colStart).Style.Border.OutsideBorderColor = ColourBorder;
-
-            var valCell = ws.Cell(row, colStart + 1);
-            if (isAmount && value is decimal decimalValue)
-            {
-                valCell.Value = decimalValue;
-                valCell.Style.NumberFormat.Format = AmountFormat;
-            }
-            else
-            {
-                valCell.Value = XLCellValue.FromObject(value);
-            }
-
-            valCell.Style.Font.Bold = bold;
-            if (valueColor != null) valCell.Style.Font.FontColor = valueColor;
-            valCell.Style.Fill.BackgroundColor = highlight ? ColourHighlightBg : ColourWhite;
-            valCell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-            valCell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            valCell.Style.Border.OutsideBorderColor = ColourBorder;
-
-            return row + 1;
-        }
-
-        private static int WriteAlertRow(IXLWorksheet ws, int row, int colStart, int colEnd, string alert, bool isWarning)
-        {
-            ws.Range(row, colStart, row, colEnd).Merge();
-            var cell = ws.Cell(row, colStart);
-            cell.Value = alert;
-            cell.Style.Font.FontColor = isWarning ? ColourPendingText : ColourPaidText;
-            cell.Style.Fill.BackgroundColor = isWarning ? ColourPendingBg : ColourPaidBg;
-            cell.Style.Font.Italic = true;
-            cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Left;
-            cell.Style.Alignment.WrapText = true;
-            cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            cell.Style.Border.OutsideBorderColor = ColourBorder;
-            ws.Row(row).Height = GetWrappedRowHeight(alert, colEnd - colStart + 1, 26);
-            return row + 1;
-        }
-
-        private static void WriteTableHeader(IXLWorksheet ws, int row, int colStart, string[] headers)
-        {
-            for (int i = 0; i < headers.Length; i++)
-            {
-                var cell = ws.Cell(row, colStart + i);
-                cell.Value = headers[i];
-                cell.Style.Font.Bold = true;
-                cell.Style.Font.FontColor = ColourWhite;
-                cell.Style.Fill.BackgroundColor = ColourSectionBg;
-                cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-                cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
-                cell.Style.Alignment.WrapText = true;
-                cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-                cell.Style.Border.OutsideBorderColor = ColourBorderDark;
-            }
-
+            ws.Cell(row, 1).Value = title;
+            Style(ws.Range(row, 1, row, columns), Mint, bold: true, DeepGreen);
             ws.Row(row).Height = 24;
+            return row + 1;
         }
 
-        private static void ApplyRowBorder(IXLWorksheet ws, int row, int colStart, int colEnd, bool isAlternate)
+        private static int TableHeader(IXLWorksheet ws, int row, string[] titles, int textColumns = 2)
         {
-            var range = ws.Range(row, colStart, row, colEnd);
-            range.Style.Border.LeftBorder = XLBorderStyleValues.Thin;
-            range.Style.Border.LeftBorderColor = ColourBorder;
-            range.Style.Border.RightBorder = XLBorderStyleValues.Thin;
-            range.Style.Border.RightBorderColor = ColourBorder;
+            for (var i = 0; i < titles.Length; i++)
+                Text(ws, row, i + 1, titles[i], i < textColumns ? XLAlignmentHorizontalValues.Left : XLAlignmentHorizontalValues.Right);
+            var header = ws.Range(row, 1, row, titles.Length);
+            Style(header, Mint, bold: true, DeepGreen);
+            header.Style.Alignment.WrapText = true;
+            ws.Row(row).Height = 32;
+            return row + 1;
+        }
+
+        private static int Total(IXLWorksheet ws, int row, int columns, params (int Column, decimal Amount)[] totals)
+        {
+            for (var i = 1; i <= columns; i++)
+                Text(ws, row, i, i == 1 ? "Total" : "");
+            foreach (var (column, amount) in totals)
+                Money(ws, row, column, amount);
+            Style(ws.Range(row, 1, row, columns), LightMint, bold: true);
+            return row + 1;
+        }
+
+        private static void Note(IXLWorksheet ws, int row, int columns, string note)
+        {
+            ws.Range(row, 1, row, columns).Merge();
+            var cell = ws.Cell(row, 1);
+            cell.Value = note;
+            cell.Style.Font.FontSize = 10;
+            cell.Style.Font.FontColor = Grey;
+            cell.Style.Alignment.WrapText = true;
+            cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            ws.Row(row).Height = 32;
+        }
+
+        private static int NameAndAmount(IXLWorksheet ws, int row, string name, decimal amount)
+        {
+            Text(ws, row, 1, name);
+            Money(ws, row, 2, amount);
+            return row + 1;
+        }
+
+        private static void FlatAndName(IXLWorksheet ws, int row, string flatNo, string? name)
+        {
+            Text(ws, row, 1, flatNo);
+            ws.Cell(row, 1).Style.Font.Bold = true;
+            Text(ws, row, 2, name);
+        }
+
+        private static void Text(IXLWorksheet ws, int row, int column, string? text, XLAlignmentHorizontalValues align = XLAlignmentHorizontalValues.Left, int columns = 1)
+        {
+            var cell = Cell(ws, row, column, align, columns);
+            cell.Value = text ?? "";
+            cell.Style.Alignment.WrapText = true;
+        }
+
+        private static void Date(IXLWorksheet ws, int row, int column, DateTime date)
+        {
+            var cell = Cell(ws, row, column, XLAlignmentHorizontalValues.Left);
+            cell.Value = date;
+            cell.Style.DateFormat.Format = "d mmm yyyy";
+        }
+
+        private static void Money(IXLWorksheet ws, int row, int column, decimal amount, bool bold = false)
+        {
+            var cell = Cell(ws, row, column, XLAlignmentHorizontalValues.Right);
+            cell.Value = amount;
+            cell.Style.Font.Bold = bold;
+            // Lakhs and crores as written in India: ₹1,24,500. Paise only when there are any.
+            var paise = decimal.Truncate(amount) == amount ? "" : ".00";
+            cell.Style.NumberFormat.Format =
+                $"[>=10000000]\"₹\"##\\,##\\,##\\,##0{paise};[>=100000]\"₹\"##\\,##\\,##0{paise};\"₹\"#,##0{paise}";
+        }
+
+        private static IXLCell Cell(IXLWorksheet ws, int row, int column, XLAlignmentHorizontalValues align, int columns = 1)
+        {
+            var range = ws.Range(row, column, row, column + columns - 1);
+            if (columns > 1) range.Merge();
+            range.Style.Alignment.Horizontal = align;
+            range.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
             range.Style.Border.BottomBorder = XLBorderStyleValues.Thin;
-            range.Style.Border.BottomBorderColor = ColourBorder;
-            if (isAlternate)
-            {
-                range.Style.Fill.BackgroundColor = ColourAlternateRow;
-            }
+            range.Style.Border.BottomBorderColor = Line;
+            return ws.Cell(row, column);
         }
 
-        private static void ApplyTotalRow(IXLWorksheet ws, int row, int colStart, int colEnd, Dictionary<int, string> formulas)
+        private static void Style(IXLRange range, XLColor background, bool bold, XLColor? colour = null)
         {
-            var range = ws.Range(row, colStart, row, colEnd);
-            range.Style.Font.Bold = true;
-            range.Style.Fill.BackgroundColor = ColourTotalRowBg;
-            range.Style.Border.TopBorder = XLBorderStyleValues.Medium;
-            range.Style.Border.TopBorderColor = ColourBorderDark;
-            range.Style.Border.BottomBorder = XLBorderStyleValues.Double;
-            range.Style.Border.BottomBorderColor = ColourBorderDark;
-
-            ws.Cell(row, colStart).Value = "Total";
-
-            foreach (var kvp in formulas)
-            {
-                var cell = ws.Cell(row, kvp.Key);
-                cell.FormulaA1 = kvp.Value;
-                cell.Style.Font.Bold = true;
-            }
+            range.Style.Fill.BackgroundColor = background;
+            range.Style.Font.Bold = bold;
+            range.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            if (colour != null) range.Style.Font.FontColor = colour;
         }
 
-        private static void FinalizeSheet(IXLWorksheet ws, int colStart, int colEnd)
+        private static byte[] Save(XLWorkbook workbook)
         {
-            ws.Columns(colStart, colEnd).AdjustToContents();
-            for (int i = colStart; i <= colEnd; i++)
-            {
-                var width = ws.Column(i).Width + 2.5;
-                ws.Column(i).Width = Math.Min(140, Math.Max(12, width));
-            }
+            using var stream = new MemoryStream();
+            workbook.SaveAs(stream);
+            return stream.ToArray();
         }
 
-        private static void ApplyPreferredColumnWidths(IXLWorksheet ws, Dictionary<int, double> widths)
+        /// <summary>2 comes before 10, and 101 before 1001.</summary>
+        private sealed class FlatOrder : IComparer<string>
         {
-            foreach (var (column, width) in widths)
-            {
-                ws.Column(column).Width = width;
-            }
+            public static readonly FlatOrder Instance = new();
+
+            public int Compare(string? a, string? b) => string.CompareOrdinal(Key(a), Key(b));
+
+            private static string Key(string? flatNo) =>
+                System.Text.RegularExpressions.Regex.Replace(flatNo ?? "", "[0-9]+", m => m.Value.PadLeft(8, '0'));
         }
     }
 }

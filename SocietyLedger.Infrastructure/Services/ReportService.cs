@@ -94,27 +94,28 @@ namespace SocietyLedger.Infrastructure.Services
             long userId, int year, int month, CancellationToken ct = default)
         {
             var data = await GetMonthlyReportAsync(userId, year, month, ct);
-            var bytes = _exportService.GenerateMonthlyReport(data);
+            var accounts = await GetAccountsAsync(userId, ct);
+            var bytes = _exportService.MonthFile(accounts, data.FlatDetails ?? [], new DateOnly(year, month, 1));
             var monthName = new DateTime(year, month, 1).ToString("MMMM");
-            var safeName = SanitizeFileName(data.SocietyName);
-            var fileName = $"{safeName}_Monthly_Report_{monthName}_{year}.xlsx";
-            return (bytes, fileName);
+            return (bytes, $"{SanitizeFileName(accounts.SocietyName)}_Monthly_Report_{monthName}_{year}.xlsx");
         }
 
         public async Task<(byte[] Bytes, string FileName)> DownloadYearlyReportAsync(
             long userId, int year, string yearType, CancellationToken ct = default)
         {
+            var accounts = await GetAccountsAsync(userId, ct);
+            // A financial year is named by the year it ends in
+            var financial = yearType == "financial";
+            var bytes = _exportService.YearFile(accounts, financial ? new DateOnly(year - 1, 4, 1) : new DateOnly(year, 1, 1));
+            var label = financial ? $"FY_{year - 1}-{year % 100:D2}" : year.ToString();
+            return (bytes, $"{SanitizeFileName(accounts.SocietyName)}_Yearly_Report_{label}.xlsx");
+        }
+
+        private async Task<AccountsDto> GetAccountsAsync(long userId, CancellationToken ct)
+        {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
-            var data = await _reportRepo.GetYearlyReportDataAsync(societyId, year, yearType, ct);
-            if (string.IsNullOrWhiteSpace(data.SocietyName))
-                throw new SocietyLedger.Domain.Exceptions.NotFoundException("Society", societyId.ToString());
-            var bytes = _exportService.GenerateYearlyReport(data);
-            var label = yearType == "financial"
-                ? $"FY_{year - 1}-{year % 100:D2}"
-                : year.ToString();
-            var safeName = SanitizeFileName(data.SocietyName);
-            var fileName = $"{safeName}_Yearly_Report_{label}.xlsx";
-            return (bytes, fileName);
+            return await _reportRepo.GetAccountsAsync(societyId, ct)
+                ?? throw new SocietyLedger.Domain.Exceptions.NotFoundException("Society", societyId.ToString());
         }
 
         private static string SanitizeFileName(string name)

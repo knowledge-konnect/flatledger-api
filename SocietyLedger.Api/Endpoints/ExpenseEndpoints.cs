@@ -56,6 +56,27 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(400)
             .Produces<ErrorResponse>(500);
 
+            app.MapPost("/many",
+                [Authorize]
+            [SwaggerOperation(
+                    Summary = "Add many expenses",
+                    Description = "Saves many expenses together. Saves all of them or none."
+                )]
+            async ([FromBody] ManyExpensesRequest request, IExpenseService expenseService, HttpContext ctx) =>
+                {
+                    await expenseService.CreateManyAsync(ctx.GetUserId(), request);
+                    return Results.Ok(ApiResponse<EmptyResponse>.Success(null, "Expenses saved"));
+                })
+            .AddEndpointFilter<ViewerForbiddenFilter>()
+            .AddEndpointFilter<FluentValidationFilter<ManyExpensesRequest>>()
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("AddManyExpenses")
+            .Produces<ApiResponse<EmptyResponse>>(200)
+            .Produces<ErrorResponse>(400)
+            .Produces<ErrorResponse>(409);
+
             // Get all expenses for society (with optional pagination/filtering)
             app.MapGet("/",
                 [Authorize]

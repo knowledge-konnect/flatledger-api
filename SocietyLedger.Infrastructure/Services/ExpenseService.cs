@@ -32,11 +32,53 @@ namespace SocietyLedger.Infrastructure.Services
         public async Task<ExpenseResponse> CreateExpenseAsync(long userId, CreateExpenseRequest request)
         {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var publicId = (await SaveAsync(societyId, userId, [request])).Single();
 
-            // Validate business date against the society's financial epoch.
+            // Reload to get navigation properties
+            var createdExpense = await _expenseRepo.GetByPublicIdAsync(publicId, societyId);
+            if (createdExpense == null)
+                throw new InvalidOperationException("Failed to retrieve created expense");
+
+            return MapToResponse(createdExpense);
+        }
+
+        /// <summary>Saves many expenses together: all of them, or none when one can't be saved.</summary>
+        public async Task CreateManyAsync(long userId, ManyExpensesRequest request)
+            => await SaveAsync(await _userContext.GetSocietyIdAsync(userId), userId, request.Expenses);
+
+        private async Task<List<Guid>> SaveAsync(long societyId, long userId, IReadOnlyList<CreateExpenseRequest> requests)
+        {
             var onboardingDate = await GetOnboardingDateAsync(societyId);
-            SocietyAccounts.CheckDate(request.Date, onboardingDate);
             SocietyAccounts.CheckStarted(await _societyRepo.HasStartedAsync(societyId));
+
+            var expenses = new List<SocietyLedger.Infrastructure.Persistence.Entities.expense>();
+            foreach (var request in requests)
+            {
+                await CheckAsync(societyId, request, onboardingDate);
+                expenses.Add(new()
+                {
+                    public_id = Guid.NewGuid(),
+                    society_id = societyId,
+                    date_incurred = request.Date,
+                    category_code = request.CategoryCode,
+                    vendor = request.Vendor,
+                    description = request.Description,
+                    amount = request.Amount,
+                    created_by = userId,
+                    created_at = DateTime.UtcNow
+                });
+            }
+
+            await _expenseRepo.AddRangeAsync(expenses);
+            _logger.LogInformation("{Count} expenses added by user {UserId} for society {SocietyId}", expenses.Count, userId, societyId);
+            _dashboardService.InvalidateDashboardCache(societyId);
+            return expenses.Select(e => e.public_id).ToList();
+        }
+
+        private async Task CheckAsync(long societyId, CreateExpenseRequest request, DateOnly onboardingDate)
+        {
+            // Validate business date against the society's financial epoch.
+            SocietyAccounts.CheckDate(request.Date, onboardingDate);
             await CheckCategoryAsync(request.CategoryCode);
 
             // #7 — Near-duplicate detection: same date, amount, category, and vendor within 5 minutes.
@@ -48,32 +90,6 @@ namespace SocietyLedger.Infrastructure.Services
             if (isDuplicate)
                 throw new ConflictException(
                     "You added the same expense just now. If it is really a second one, add it again after 5 minutes.");
-
-            // Create expense with public_id and created_by
-            var expenseEntity = new SocietyLedger.Infrastructure.Persistence.Entities.expense
-            {
-                public_id = Guid.NewGuid(),
-                society_id = societyId,
-                date_incurred = request.Date,
-                category_code = request.CategoryCode,
-                vendor = request.Vendor,
-                description = request.Description,
-                amount = request.Amount,
-                created_by = userId,
-                created_at = DateTime.UtcNow
-            };
-
-            await _expenseRepo.AddAsync(expenseEntity);
-
-            _logger.LogInformation("Expense created successfully by user {UserId} for society {SocietyId}", userId, societyId);
-            _dashboardService.InvalidateDashboardCache(societyId);
-            
-            // Reload to get navigation properties
-            var createdExpense = await _expenseRepo.GetByPublicIdAsync(expenseEntity.public_id, societyId);
-            if (createdExpense == null)
-                throw new InvalidOperationException("Failed to retrieve created expense");
-            
-            return MapToResponse(createdExpense);
         }
 
         public async Task<ExpenseResponse> GetExpenseAsync(Guid publicId, long userId)

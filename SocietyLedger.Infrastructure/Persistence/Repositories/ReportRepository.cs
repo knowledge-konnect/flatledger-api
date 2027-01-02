@@ -164,19 +164,17 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             return report;
         }
 
-        public async Task<YearlyReportDto> GetYearlyReportDataAsync(
-            long societyId, int year, string yearType, CancellationToken ct = default)
+        public async Task<AccountsDto?> GetAccountsAsync(long societyId, CancellationToken ct = default)
         {
-            const string sql = "SELECT public.get_yearly_report(@SocietyId, @Year, @YearType)";
-            var p = new DynamicParameters();
-            p.Add("SocietyId", societyId);
-            p.Add("Year", year);
-            p.Add("YearType", yearType);
-            var json = await QueryJsonAsync(sql, p, ct);
-            var report = Deserialize<YearlyReportDto>(json) ?? new YearlyReportDto();
-            var fund = report.FundPosition;
-            report.Summary = $"Total collected ₹{fund.TotalCollected}, total expenses ₹{fund.TotalExpenses}. Closing balance ₹{fund.ClosingBalance}.";
-            return report;
+            await using var connection = (NpgsqlConnection)_connectionFactory.CreateConnection();
+            await connection.OpenAsync(ct);
+            var society = new { SocietyId = societyId };
+            var accounts = await connection.QueryFirstOrDefaultAsync<AccountsDto>(SqlQueries.SocietyAndOpeningFund, society, commandTimeout: 30);
+            if (accounts == null)
+                return null;
+            accounts.Entries = (await connection.QueryAsync<MoneyEntryDto>(SqlQueries.MoneyEntries, society, commandTimeout: 30)).ToList();
+            accounts.Bills = (await connection.QueryAsync<FlatBillDto>(SqlQueries.BillsWithPaid, society, commandTimeout: 30)).ToList();
+            return accounts;
         }
 
         /// <summary>

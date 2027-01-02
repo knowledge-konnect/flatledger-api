@@ -18,6 +18,16 @@ namespace SocietyLedger.Infrastructure.Services.Common
               AND  is_deleted = FALSE
             FOR UPDATE";
 
+        /// <summary>Same lock as <see cref="LockFlatByPublicId"/>, for many flats.</summary>
+        public const string LockFlatsByPublicIds = @"
+            SELECT id, public_id, flat_no, society_id
+            FROM   flats
+            WHERE  public_id  = ANY(@FlatPublicIds)
+              AND  society_id = @SocietyId
+              AND  is_deleted = FALSE
+            ORDER  BY id
+            FOR UPDATE";
+
         /// <summary>
         /// Same lock as <see cref="LockFlatByPublicId"/>, for callers that already have the flat id.
         /// </summary>
@@ -273,6 +283,44 @@ namespace SocietyLedger.Infrastructure.Services.Common
               AND  (@StartDate::date IS NULL OR e.date_incurred >= @StartDate::date)
               AND  (@EndDate::date IS NULL OR e.date_incurred <= @EndDate::date)
             ORDER  BY e.id";
+
+        public const string SocietyAndOpeningFund = @"
+            SELECT s.name AS SocietyName, s.onboarding_date AS StartDate,
+                   COALESCE((SELECT SUM(f.amount) FROM society_fund_ledger f
+                             WHERE  f.society_id = s.id AND f.entry_type = 'opening_fund' AND f.is_deleted = FALSE), 0) AS OpeningFund
+            FROM   societies s
+            WHERE  s.id = @SocietyId AND s.is_deleted = FALSE";
+
+        /// <summary>Each receipt and each expense once, oldest first.</summary>
+        public const string MoneyEntries = @"
+            SELECT MIN(p.payment_date)::date AS Date,
+                   CASE WHEN p.category = 'maintenance' THEN 'maintenance' ELSE 'income' END AS Kind,
+                   SUM(p.amount) AS Amount, MAX(f.flat_no) AS FlatNo,
+                   INITCAP(REPLACE(p.category::text, '_', ' ')) AS Type, MAX(p.notes) AS Note
+            FROM   maintenance_payments p
+            LEFT JOIN flats f ON f.id = p.flat_id
+            WHERE  p.society_id = @SocietyId AND p.is_deleted = FALSE AND p.reversed_at IS NULL
+            GROUP  BY p.receipt_id, p.category
+            UNION ALL
+            SELECT e.date_incurred, 'expense', e.amount, NULL, COALESCE(c.display_name, e.category_code),
+                   CONCAT_WS(', ', NULLIF(e.vendor, ''), NULLIF(e.description, ''))
+            FROM   expenses e
+            LEFT JOIN expense_categories c ON c.code = e.category_code
+            WHERE  e.society_id = @SocietyId AND e.is_deleted = FALSE
+            ORDER  BY 1";
+
+        /// <summary>Every bill. What a flat still owes from before FlatLedger comes as a bill with an empty period.</summary>
+        public const string BillsWithPaid = @"
+            SELECT f.flat_no AS FlatNo, COALESCE(NULLIF(f.owner_name, ''), f.tenant_name) AS Name,
+                   b.period AS Period, b.amount AS Amount, COALESCE(b.paid_amount, 0) AS Paid
+            FROM   bills b
+            JOIN   flats f ON f.id = b.flat_id
+            WHERE  b.society_id = @SocietyId AND b.is_deleted = FALSE AND b.status_code <> 'cancelled'
+            UNION ALL
+            SELECT f.flat_no, COALESCE(NULLIF(f.owner_name, ''), f.tenant_name), '', a.remaining_amount, 0
+            FROM   adjustments a
+            JOIN   flats f ON f.id = a.flat_id
+            WHERE  a.society_id = @SocietyId AND a.is_deleted = FALSE AND a.entry_type = 'opening_balance' AND a.remaining_amount <> 0";
 
         /// <summary>
         /// Deleted payments and expenses. A payment keeps who deleted it on its rows; for an expense it is in the audit log.

@@ -113,6 +113,48 @@ namespace SocietyLedger.Api.Endpoints
             .Produces<ErrorResponse>(404)
             .Produces<ErrorResponse>(500);
 
+            app.MapPost("/many",
+                [Authorize]
+            [SwaggerOperation(
+                    Summary = "Add payments of many flats",
+                    Description = "Saves the maintenance of many flats, paid on the same day in the same way. Saves all of them or none. Sending the same Idempotency-Key again does not save them twice."
+                )]
+            async ([FromBody] ManyPaymentsRequest request, IMaintenancePaymentService paymentService, HttpContext ctx) =>
+                {
+                    var key = ctx.Request.Headers["Idempotency-Key"].FirstOrDefault() ?? request.IdempotencyKey;
+                    var result = await paymentService.ProcessManyAsync(request with { IdempotencyKey = key }, ctx.GetUserId());
+                    return Results.Ok(ApiResponse<IReadOnlyList<MaintenancePaymentResponse>>.Success(result, "Payments saved"));
+                })
+            .AddEndpointFilter<ViewerForbiddenFilter>()
+            .AddEndpointFilter<FluentValidationFilter<ManyPaymentsRequest>>()
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("AddManyMaintenancePayments")
+            .Produces<ApiResponse<IReadOnlyList<MaintenancePaymentResponse>>>(200)
+            .Produces<ErrorResponse>(400)
+            .Produces<ErrorResponse>(409);
+
+            app.MapPost("/many/undo",
+                [Authorize]
+            [SwaggerOperation(
+                    Summary = "Undo many payments",
+                    Description = "Removes many receipts together, so the flats owe that money again."
+                )]
+            async ([FromBody] UndoManyPaymentsRequest request, IMaintenancePaymentService paymentService, HttpContext ctx) =>
+                {
+                    await paymentService.UndoManyAsync(request, ctx.GetUserId());
+                    return Results.Ok(ApiResponse<EmptyResponse>.Success(null, "Payments removed"));
+                })
+            .AddEndpointFilter<ViewerForbiddenFilter>()
+            .AddEndpointFilter<FluentValidationFilter<UndoManyPaymentsRequest>>()
+            .WithTags(groupName)
+            .WithApiVersionSet(versionSet)
+            .HasApiVersion(version_1_0)
+            .WithName("UndoManyMaintenancePayments")
+            .Produces<ApiResponse<EmptyResponse>>(200)
+            .Produces<ErrorResponse>(400);
+
             // Get all maintenance payments for society
             app.MapGet("/",
                 [Authorize]

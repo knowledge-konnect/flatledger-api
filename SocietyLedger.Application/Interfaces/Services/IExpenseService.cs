@@ -5,6 +5,7 @@ namespace SocietyLedger.Application.Interfaces.Services
     public interface IExpenseService
     {
         Task<ExpenseResponse> CreateExpenseAsync(long userId, CreateExpenseRequest request);
+        Task CreateManyAsync(long userId, ManyExpensesRequest request);
         Task<ExpenseResponse> GetExpenseAsync(Guid publicId, long userId);
         Task<IEnumerable<ExpenseResponse>> GetExpensesBySocietyAsync(long userId);
         Task<IEnumerable<ExpenseResponse>> GetExpensesByDateRangeAsync(long userId, DateOnly startDate, DateOnly endDate);
