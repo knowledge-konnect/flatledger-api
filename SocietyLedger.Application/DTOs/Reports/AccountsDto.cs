@@ -19,6 +19,7 @@ namespace SocietyLedger.Application.DTOs.Reports
         public DateTime Date { get; set; }
         public string Kind { get; set; } = null!;
         public decimal Amount { get; set; }
+        public decimal PaidAhead { get; set; } // part of a maintenance payment that no bill has used yet
         public string? FlatNo { get; set; }
         public string? Type { get; set; } // Electricity, Parking Income
         public string? Note { get; set; }
@@ -31,5 +32,6 @@ namespace SocietyLedger.Application.DTOs.Reports
         public string Period { get; set; } = null!;
         public decimal Amount { get; set; }
         public decimal Paid { get; set; }
+        public DateTime? PaidOn { get; set; } // the last payment for it
     }
 }
