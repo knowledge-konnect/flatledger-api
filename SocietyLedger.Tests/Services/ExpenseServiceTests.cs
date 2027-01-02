@@ -79,7 +79,7 @@ public class ExpenseServiceTests
                     SocietyId, It.IsAny<DateOnly>(), It.IsAny<decimal>(),
                     It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
                .ReturnsAsync(false);
-        expRepo.Setup(x => x.AddAsync(It.IsAny<object>())).Returns(Task.CompletedTask);
+        expRepo.Setup(x => x.AddRangeAsync(It.IsAny<IEnumerable<object>>())).Returns(Task.CompletedTask);
         expRepo.Setup(x => x.SaveChangesAsync()).Returns(Task.CompletedTask);
 
         var createdEntity = MakeEntity(amount: 2000m);
@@ -101,7 +101,7 @@ public class ExpenseServiceTests
         // Assert
         result.Should().NotBeNull();
         result.Amount.Should().Be(2000m);
-        expRepo.Verify(x => x.AddAsync(It.IsAny<object>()), Times.Once);
+        expRepo.Verify(x => x.AddRangeAsync(It.IsAny<IEnumerable<object>>()), Times.Once);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -184,7 +184,7 @@ public class ExpenseServiceTests
                     SocietyId, It.IsAny<DateOnly>(), It.IsAny<decimal>(),
                     It.IsAny<string>(), string.Empty, It.IsAny<DateTime>()))
                .ReturnsAsync(false);
-        expRepo.Setup(x => x.AddAsync(It.IsAny<object>())).Returns(Task.CompletedTask);
+        expRepo.Setup(x => x.AddRangeAsync(It.IsAny<IEnumerable<object>>())).Returns(Task.CompletedTask);
         expRepo.Setup(x => x.SaveChangesAsync()).Returns(Task.CompletedTask);
         expRepo.Setup(x => x.GetByPublicIdAsync(It.IsAny<Guid>(), SocietyId))
                .ReturnsAsync(MakeEntity());
@@ -446,7 +446,7 @@ public class ExpenseServiceTests
         expRepo.Setup(x => x.IsDuplicateRecentAsync(
                    SocietyId, It.IsAny<DateOnly>(), It.IsAny<decimal>(),
                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>())).ReturnsAsync(false);
-        expRepo.Setup(x => x.AddAsync(It.IsAny<object>())).Returns(Task.CompletedTask);
+        expRepo.Setup(x => x.AddRangeAsync(It.IsAny<IEnumerable<object>>())).Returns(Task.CompletedTask);
         expRepo.Setup(x => x.SaveChangesAsync()).Returns(Task.CompletedTask);
         expRepo.Setup(x => x.GetByPublicIdAsync(It.IsAny<Guid>(), SocietyId)).ReturnsAsync(MakeEntity());
 

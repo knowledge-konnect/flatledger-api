@@ -8,154 +8,82 @@ namespace SocietyLedger.Tests.Services;
 
 public class ReportExportServiceTests
 {
-    [Fact]
-    public void GenerateMonthlyReport_DoesNotIncludeBalanceSignLegendNote()
+    private static readonly AccountsDto Accounts = new()
     {
-        var service = new ReportExportService();
-        var data = new MonthlyReportDto
-        {
-            SocietyName = "Ramana Royale",
-            PeriodLabel = "August 2026",
-            PaymentSummary = new PaymentSummaryDto
-            {
-                TotalFlats = 1,
-                Paid = 1,
-                Pending = 0,
-                TotalBilled = 1000m,
-                TotalCollected = 1000m,
-                PendingAmount = 0m,
-                OtherIncome = 0m,
-                CollectionEfficiency = 100m
-            },
-            FlatDetails =
-            [
-                new FlatDetailDto
-                {
-                    FlatNo = "101",
-                    OwnerName = "Sarat",
-                    OpeningBalance = 0m,
-                    CurrentBill = 1000m,
-                    CurrentPaid = 1000m,
-                    TotalDue = 1000m,
-                    BalanceAmount = 0m,
-                    Status = "paid"
-                }
-            ]
-        };
+        SocietyName = "Ramana Homes",
+        StartDate = new DateTime(2026, 7, 10),
+        OpeningFund = 5000m,
+        Entries =
+        [
+            new() { Date = new DateTime(2026, 7, 12), Kind = MoneyEntryDto.Maintenance, Amount = 2000m, FlatNo = "101" },
+            new() { Date = new DateTime(2026, 7, 20), Kind = MoneyEntryDto.Expense, Amount = 700m, Type = "Water" },
+            new() { Date = new DateTime(2026, 8, 5), Kind = MoneyEntryDto.Maintenance, Amount = 1000m, FlatNo = "101" },
+            new() { Date = new DateTime(2026, 8, 12), Kind = MoneyEntryDto.Income, Amount = 200m, FlatNo = "401", Type = "Parking Income" },
+            new() { Date = new DateTime(2026, 8, 15), Kind = MoneyEntryDto.Expense, Amount = 1500m, Type = "Cleaning" },
+        ],
+        Bills =
+        [
+            new() { FlatNo = "101", Name = "Sarat", Period = "2026-08", Amount = 1000m, Paid = 1000m },
+            new() { FlatNo = "401", Name = "Rajesh", Period = "2026-08", Amount = 1000m, Paid = 0m },
+            new() { FlatNo = "401", Name = "Rajesh", Period = "", Amount = 300m, Paid = 0m },
+        ],
+    };
 
-        var bytes = service.GenerateMonthlyReport(data);
+    private static readonly FlatDetailDto[] Flats =
+    [
+        new() { FlatNo = "401", OwnerName = "Rajesh", OpeningBalance = 300m, CurrentBill = 1000m, CurrentPaid = 0m, BalanceAmount = 1300m },
+        new() { FlatNo = "101", OwnerName = "Sarat", CurrentBill = 1000m, CurrentPaid = 1000m, BalanceAmount = 0m },
+    ];
 
-        using var workbook = new XLWorkbook(new MemoryStream(bytes));
-        var paymentSheet = workbook.Worksheet("Payments");
-        var cells = paymentSheet.CellsUsed().Select(c => c.GetString()).ToList();
+    private static XLWorkbook Month() => Open(new ReportExportService().MonthFile(Accounts, Flats, new DateOnly(2026, 8, 1)));
+    private static XLWorkbook Year() => Open(new ReportExportService().YearFile(Accounts, new DateOnly(2026, 4, 1)));
+    private static XLWorkbook Open(byte[] file) => new(new MemoryStream(file));
 
-        cells.Should().NotContain(x => x.Contains("Positive = member owes the society", StringComparison.OrdinalIgnoreCase));
-        cells.Should().NotContain(x => x.Contains("Negative = society owes member", StringComparison.OrdinalIgnoreCase));
+    /// <summary>The number in this column of the row that starts with this text.</summary>
+    private static double Amount(IXLWorksheet sheet, string row, int column) =>
+        sheet.RowsUsed().First(r => r.Cell(1).GetString() == row).Cell(column).GetDouble();
+
+    [Fact]
+    public void BothFiles_HaveThreeSheets()
+    {
+        string[] sheets = ["Summary", "Payments", "Expenses"];
+        Month().Worksheets.Select(w => w.Name).Should().Equal(sheets);
+        Year().Worksheets.Select(w => w.Name).Should().Equal(sheets);
     }
 
     [Fact]
-    public void GenerateMonthlyReport_IncludesFlatDetailsInOtherIncomeSection()
+    public void MonthSummary_AddsUp()
     {
-        var service = new ReportExportService();
-        var data = new MonthlyReportDto
-        {
-            SocietyName = "Ramana Royale",
-            PeriodLabel = "August 2026",
-            PaymentSummary = new PaymentSummaryDto
-            {
-                TotalFlats = 1,
-                Paid = 1,
-                Pending = 1,
-                TotalBilled = 1000m,
-                TotalCollected = 200m,
-                PendingAmount = 1000m,
-                OtherIncome = 200m,
-                CollectionEfficiency = 20m
-            },
-            FlatDetails =
-            [
-                new FlatDetailDto
-                {
-                    FlatNo = "401",
-                    OwnerName = "Rajesh",
-                    OpeningBalance = 0m,
-                    CurrentBill = 1000m,
-                    CurrentPaid = 0m,
-                    TotalDue = 1000m,
-                    BalanceAmount = 1000m,
-                    Status = "unpaid"
-                }
-            ],
-            IncomeDetails =
-            [
-                new IncomeDetailDto
-                {
-                    FlatNo = "401",
-                    OwnerName = "Rajesh",
-                    DatePaid = new DateOnly(2026, 8, 12),
-                    CategoryName = "Parking Income",
-                    Description = "Visitor parking",
-                    Amount = 200m
-                }
-            ]
-        };
-
-        var bytes = service.GenerateMonthlyReport(data);
-
-        using var workbook = new XLWorkbook(new MemoryStream(bytes));
-        var paymentsSheet = workbook.Worksheet("Payments");
-        var cells = paymentsSheet.CellsUsed().Select(c => c.GetString()).ToList();
-
-        cells.Should().Contain("Flat No");
-        cells.Should().Contain("Owner / Tenant");
-        cells.Should().Contain("401");
-        cells.Should().Contain("Rajesh");
-        cells.Should().Contain("Parking Income");
+        var sheet = Month().Worksheet("Summary");
+        Amount(sheet, "Money at the start", 2).Should().Be(6300);
+        Amount(sheet, "Money left on 31 August", 2).Should().Be(6000);
     }
 
     [Fact]
-    public void GenerateMonthlyReport_RemovesFinancialNotesAndAddsBuildingIconToTitle()
+    public void MonthPayments_ShowsWhoPaidAndOtherIncome()
     {
-        var service = new ReportExportService();
-        var data = new MonthlyReportDto
-        {
-            SocietyName = "Ramana Royale",
-            PeriodLabel = "August 2026",
-            PaymentSummary = new PaymentSummaryDto
-            {
-                TotalFlats = 1,
-                Paid = 1,
-                Pending = 0,
-                TotalBilled = 1000m,
-                TotalCollected = 1000m,
-                PendingAmount = 0m,
-                OtherIncome = 0m,
-                CollectionEfficiency = 100m
-            },
-            FlatDetails =
-            [
-                new FlatDetailDto
-                {
-                    FlatNo = "101",
-                    OwnerName = "Sarat",
-                    OpeningBalance = 0m,
-                    CurrentBill = 1000m,
-                    CurrentPaid = 1000m,
-                    TotalDue = 1000m,
-                    BalanceAmount = 0m,
-                    Status = "paid"
-                }
-            ]
-        };
+        var sheet = Month().Worksheet("Payments");
+        sheet.Cell(5, 1).GetString().Should().Be("101");
+        sheet.Cell(5, 7).GetString().Should().Be("Paid");
+        sheet.Cell(6, 7).GetString().Should().Be("Not paid");
+        sheet.CellsUsed().Select(c => c.GetString()).Should().Contain("Parking Income");
+    }
 
-        var bytes = service.GenerateMonthlyReport(data);
+    [Fact]
+    public void YearSummary_StartsWithTheSocietyAndEachMonthFollowsTheOneBefore()
+    {
+        var sheet = Year().Worksheet("Summary");
+        sheet.Cell(5, 1).GetString().Should().Be("July 2026");
+        Amount(sheet, "August 2026", 2).Should().Be(Amount(sheet, "July 2026", 6));
+        Amount(sheet, "August 2026", 6).Should().Be(6000);
+    }
 
-        using var workbook = new XLWorkbook(new MemoryStream(bytes));
-        var overviewSheet = workbook.Worksheet("Overview");
-        var cells = overviewSheet.CellsUsed().Select(c => c.GetString()).ToList();
-
-        cells.Should().NotContain(x => x.Contains("Financial Notes", StringComparison.OrdinalIgnoreCase));
-        cells.Should().NotContain(x => x.Contains("Filters", StringComparison.OrdinalIgnoreCase));
-        cells.Should().Contain(x => x.Contains("🏢", StringComparison.OrdinalIgnoreCase));
+    [Fact]
+    public void YearPayments_CountsOldBalance()
+    {
+        var sheet = Year().Worksheet("Payments");
+        var last = sheet.Row(4).LastCellUsed()!.Address.ColumnNumber;
+        Amount(sheet, "401", last).Should().Be(1300);
+        Amount(sheet, "Total", last).Should().Be(1300);
     }
 }

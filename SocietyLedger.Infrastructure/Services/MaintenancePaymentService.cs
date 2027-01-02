@@ -69,68 +69,121 @@ namespace SocietyLedger.Infrastructure.Services
             await using (conn)
             await using (tx)
             {
-                var flat = await LockPayerAsync(conn, tx, request.FlatPublicId, societyId, category);
+                var saved = await SaveAsync(conn, tx, request, societyId, userId, category, key, paymentModeId);
+                await tx.CommitAsync();
+                return saved;
+            }
+        }
 
-                var alreadySaved = await FindSavedPaymentAsync(conn, tx, request, societyId, flat?.id, key);
-                if (alreadySaved != null)
-                    return alreadySaved;
+        /// <summary>Saves the maintenance of many flats together: all of them, or none when one can't be saved.</summary>
+        public async Task<IReadOnlyList<MaintenancePaymentResponse>> ProcessManyAsync(ManyPaymentsRequest request, long userId)
+        {
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            await CheckNotBeforeOnboardingAsync(societyId, request.PaymentDate);
+            SocietyAccounts.CheckStarted(await _db.HasStartedAsync(societyId));
 
-                if (!request.AllowDuplicate)
-                    await CheckNotAddedBeforeAsync(conn, tx, request, societyId, flat?.id, category);
+            var key = string.IsNullOrWhiteSpace(request.IdempotencyKey) ? Guid.NewGuid().ToString() : request.IdempotencyKey;
+            var paymentModeId = await GetPaymentModeIdAsync(request.PaymentModeCode);
+            var saved = new List<MaintenancePaymentResponse>();
+            var addedBefore = new List<string>();
 
-                var parts = category != Maintenance ? [new PaymentPart(request.Amount, request.Notes)]
-                    : HasOwnSplit(request) ? await UseRequestedSplitAsync(conn, tx, request, societyId, flat!.id)
-                    : await SplitOldestFirstAsync(conn, tx, request, societyId, flat!.id);
+            var (conn, tx) = await _dapper.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            await using (conn)
+            await using (tx)
+            {
+                // All flats are locked first and in one order, so two people saving together never block each other.
+                var flats = (await _dapper.QueryAsync<FlatRow>(conn, tx, SqlQueries.LockFlatsByPublicIds,
+                    new { FlatPublicIds = request.Flats.Select(f => f.FlatPublicId).ToArray(), SocietyId = societyId }))
+                    .ToDictionary(f => f.public_id);
+                if (flats.Count != request.Flats.Count)
+                    throw new NotFoundException("flat");
 
-                var receiptId = Guid.NewGuid();
-                var now = DateTime.UtcNow;
-
-                foreach (var part in parts)
+                foreach (var flat in request.Flats)
                 {
-                    if (part.OldDues != null)
-                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.DeductAdjustmentRemainingAmount,
-                            new { AdjustmentId = part.OldDues.id, Allocation = part.Amount, SocietyId = societyId });
-
-                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment, new
+                    var payment = new MaintenancePaymentRequest(flat.FlatPublicId, flat.Amount, request.PaymentDate, request.PaymentModeCode,
+                        ReferenceNumber: null, ReceiptUrl: null, Notes: null, AllowDuplicate: request.AllowDuplicate);
+                    try
                     {
-                        SocietyId = societyId,
-                        FlatId = flat?.id,
-                        ReceiptId = receiptId,
-                        BillId = part.Bill?.id,
-                        AdjustmentId = part.OldDues?.id,
-                        part.Amount,
-                        request.PaymentDate,
-                        PaymentModeId = paymentModeId,
-                        request.ReferenceNumber,
-                        request.ReceiptUrl,
-                        part.Notes,
-                        RecordedBy = userId,
-                        IdempotencyKey = key,
-                        Now = now,
-                        Category = category
-                    });
-
-                    if (part.Bill != null)
-                        await _dapper.ExecuteAsync(conn, tx, SqlQueries.RecalculateBillPayment, new { BillId = part.Bill.id, Now = now });
+                        saved.Add(await SaveAsync(conn, tx, payment, societyId, userId, Maintenance, $"{key}:{flat.FlatPublicId}", paymentModeId));
+                    }
+                    catch (PossibleDuplicateException)
+                    {
+                        addedBefore.Add(flats[flat.FlatPublicId].flat_no);
+                    }
                 }
 
-                decimal? stillToPay = null;
-                if (category == Maintenance)
-                {
-                    stillToPay = await _dapper.QueryFirstOrDefaultAsync<decimal>(conn, tx, SqlQueries.FlatBalance,
-                        new { SocietyId = societyId, FlatId = flat!.id });
-                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.UpdateOutstandingAfterPayment,
-                        new { SocietyId = societyId, ReceiptId = receiptId, OutstandingAfterPayment = stillToPay });
-                }
+                if (addedBefore.Count > 0)
+                    throw new PossibleDuplicateException(
+                        $"The same amount is already added on this date for flat {string.Join(", ", addedBefore)}.");
 
                 await tx.CommitAsync();
-
-                var bills = parts.Where(p => p.Bill != null)
-                    .Select(p => new MaintenancePaymentAllocation(p.Bill!.public_id, p.Amount, p.Bill.period))
-                    .ToList();
-                var advance = category == Maintenance ? parts.Where(p => p.IsAdvance).Sum(p => p.Amount) : 0m;
-                return SavedResponse(request, category, receiptId, bills, advance, stillToPay);
+                return saved;
             }
+        }
+
+        /// <summary>Saves one payment inside the caller's transaction.</summary>
+        private async Task<MaintenancePaymentResponse> SaveAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
+            MaintenancePaymentRequest request, long societyId, long userId, string category, string key, short paymentModeId)
+        {
+            var flat = await LockPayerAsync(conn, tx, request.FlatPublicId, societyId, category);
+
+            var alreadySaved = await FindSavedPaymentAsync(conn, tx, request, societyId, flat?.id, key);
+            if (alreadySaved != null)
+                return alreadySaved;
+
+            if (!request.AllowDuplicate)
+                await CheckNotAddedBeforeAsync(conn, tx, request, societyId, flat?.id, category);
+
+            var parts = category != Maintenance ? [new PaymentPart(request.Amount, request.Notes)]
+                : HasOwnSplit(request) ? await UseRequestedSplitAsync(conn, tx, request, societyId, flat!.id)
+                : await SplitOldestFirstAsync(conn, tx, request, societyId, flat!.id);
+
+            var receiptId = Guid.NewGuid();
+            var now = DateTime.UtcNow;
+
+            foreach (var part in parts)
+            {
+                if (part.OldDues != null)
+                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.DeductAdjustmentRemainingAmount,
+                        new { AdjustmentId = part.OldDues.id, Allocation = part.Amount, SocietyId = societyId });
+
+                await _dapper.ExecuteAsync(conn, tx, SqlQueries.InsertMaintenancePayment, new
+                {
+                    SocietyId = societyId,
+                    FlatId = flat?.id,
+                    ReceiptId = receiptId,
+                    BillId = part.Bill?.id,
+                    AdjustmentId = part.OldDues?.id,
+                    part.Amount,
+                    request.PaymentDate,
+                    PaymentModeId = paymentModeId,
+                    request.ReferenceNumber,
+                    request.ReceiptUrl,
+                    part.Notes,
+                    RecordedBy = userId,
+                    IdempotencyKey = key,
+                    Now = now,
+                    Category = category
+                });
+
+                if (part.Bill != null)
+                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.RecalculateBillPayment, new { BillId = part.Bill.id, Now = now });
+            }
+
+            decimal? stillToPay = null;
+            if (category == Maintenance)
+            {
+                stillToPay = await _dapper.QueryFirstOrDefaultAsync<decimal>(conn, tx, SqlQueries.FlatBalance,
+                    new { SocietyId = societyId, FlatId = flat!.id });
+                await _dapper.ExecuteAsync(conn, tx, SqlQueries.UpdateOutstandingAfterPayment,
+                    new { SocietyId = societyId, ReceiptId = receiptId, OutstandingAfterPayment = stillToPay });
+            }
+
+            var bills = parts.Where(p => p.Bill != null)
+                .Select(p => new MaintenancePaymentAllocation(p.Bill!.public_id, p.Amount, p.Bill.period))
+                .ToList();
+            var advance = category == Maintenance ? parts.Where(p => p.IsAdvance).Sum(p => p.Amount) : 0m;
+            return SavedResponse(request, category, receiptId, bills, advance, stillToPay);
         }
 
         /// <summary>
@@ -146,7 +199,7 @@ namespace SocietyLedger.Infrastructure.Services
 
             return await _dapper.QueryFirstOrDefaultAsync<FlatRow>(conn, tx, SqlQueries.LockFlatByPublicId,
                 new { FlatPublicId = flatPublicId, SocietyId = societyId })
-                ?? throw new NotFoundException("Flat not found or does not belong to society.");
+                ?? throw new NotFoundException("flat");
         }
 
         /// <summary>Asks before saving what looks like the same payment again. The user can still save it with AllowDuplicate.</summary>
@@ -453,41 +506,66 @@ namespace SocietyLedger.Infrastructure.Services
         {
             var societyId = await _userContext.GetSocietyIdAsync(userId);
             var payment = await FindActivePaymentAsync(id, societyId);
-            var receiptId = payment.receipt_id;
 
             var (conn, tx) = await _dapper.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await using (conn)
             await using (tx)
             {
-                // Same flat lock as payments, so an undo and a new payment never mix.
-                await _dapper.QueryFirstOrDefaultAsync<long>(conn, tx, SqlQueries.LockFlatById,
-                    new { FlatId = payment.flat_id, SocietyId = societyId });
-
-                var rows = (await _dapper.QueryAsync<ReceiptRow>(conn, tx, SqlQueries.ReceiptRows,
-                    new { SocietyId = societyId, ReceiptId = receiptId })).ToList();
-                if (rows.Count == 0)
-                    throw new ConflictException("This receipt has already been reversed.");
-
-                foreach (var adjustment in rows.Where(x => x.adjustment_id.HasValue).GroupBy(x => x.adjustment_id!.Value))
-                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.RestoreAdjustment,
-                        new { AdjustmentId = adjustment.Key, Amount = adjustment.Sum(x => x.amount), SocietyId = societyId });
-
-                await _dapper.ExecuteAsync(conn, tx, SqlQueries.ReverseReceiptRows,
-                    new
-                    {
-                        SocietyId = societyId,
-                        ReceiptId = receiptId,
-                        UserId = userId,
-                        Reason = "Whole receipt reversal",
-                        Now = DateTime.UtcNow
-                    });
-
-                foreach (var billId in rows.Where(x => x.bill_id.HasValue).Select(x => x.bill_id!.Value).Distinct())
-                    await _dapper.ExecuteAsync(conn, tx, SqlQueries.RecalculateBillPayment,
-                        new { BillId = billId, Now = DateTime.UtcNow });
-
+                await RemoveReceiptAsync(conn, tx, payment.receipt_id, payment.flat_id, societyId, userId);
                 await tx.CommitAsync();
             }
+        }
+
+        /// <summary>Removes many receipts together. Those that are already removed stay as they are.</summary>
+        public async Task UndoManyAsync(UndoManyPaymentsRequest request, long userId)
+        {
+            var societyId = await _userContext.GetSocietyIdAsync(userId);
+            var receipts = await _db.maintenance_payments.AsNoTracking()
+                .Where(p => p.society_id == societyId && request.ReceiptIds.Contains(p.receipt_id) && !p.is_deleted)
+                .Select(p => new { p.receipt_id, p.flat_id })
+                .Distinct().OrderBy(p => p.flat_id)
+                .ToListAsync();
+
+            var (conn, tx) = await _dapper.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            await using (conn)
+            await using (tx)
+            {
+                foreach (var receipt in receipts)
+                    await RemoveReceiptAsync(conn, tx, receipt.receipt_id, receipt.flat_id, societyId, userId);
+                await tx.CommitAsync();
+            }
+        }
+
+        /// <summary>Removes one receipt inside the caller's transaction.</summary>
+        private async Task RemoveReceiptAsync(
+            NpgsqlConnection conn, NpgsqlTransaction tx, Guid receiptId, long? flatId, long societyId, long userId)
+        {
+            // Same flat lock as payments, so an undo and a new payment never mix.
+            await _dapper.QueryFirstOrDefaultAsync<long>(conn, tx, SqlQueries.LockFlatById,
+                new { FlatId = flatId, SocietyId = societyId });
+
+            var rows = (await _dapper.QueryAsync<ReceiptRow>(conn, tx, SqlQueries.ReceiptRows,
+                new { SocietyId = societyId, ReceiptId = receiptId })).ToList();
+            if (rows.Count == 0)
+                throw new ConflictException("This receipt has already been reversed.");
+
+            foreach (var adjustment in rows.Where(x => x.adjustment_id.HasValue).GroupBy(x => x.adjustment_id!.Value))
+                await _dapper.ExecuteAsync(conn, tx, SqlQueries.RestoreAdjustment,
+                    new { AdjustmentId = adjustment.Key, Amount = adjustment.Sum(x => x.amount), SocietyId = societyId });
+
+            await _dapper.ExecuteAsync(conn, tx, SqlQueries.ReverseReceiptRows,
+                new
+                {
+                    SocietyId = societyId,
+                    ReceiptId = receiptId,
+                    UserId = userId,
+                    Reason = "Whole receipt reversal",
+                    Now = DateTime.UtcNow
+                });
+
+            foreach (var billId in rows.Where(x => x.bill_id.HasValue).Select(x => x.bill_id!.Value).Distinct())
+                await _dapper.ExecuteAsync(conn, tx, SqlQueries.RecalculateBillPayment,
+                    new { BillId = billId, Now = DateTime.UtcNow });
         }
 
         /// <summary>Finds a payment that is not removed, by its own id or its receipt id.</summary>

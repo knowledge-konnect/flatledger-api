@@ -73,10 +73,10 @@ namespace SocietyLedger.Infrastructure.Persistence.Repositories
             return expenses.Select(MapToDto);
         }
 
-        public async Task AddAsync(object entity)
+        /// <summary>Saves all of them, or none when one can't be saved.</summary>
+        public async Task AddRangeAsync(IEnumerable<object> entities)
         {
-            if (entity == null) throw new ArgumentNullException(nameof(entity));
-            await _db.expenses.AddAsync((expense)entity);
+            _db.expenses.AddRange(entities.Cast<expense>());
             await _db.SaveChangesAsync();
         }
 

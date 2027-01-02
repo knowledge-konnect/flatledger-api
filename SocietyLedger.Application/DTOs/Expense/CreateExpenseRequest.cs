@@ -8,4 +8,6 @@ namespace SocietyLedger.Application.DTOs.Expense
         public string? Description { get; set; }
         public decimal Amount { get; set; }
     }
+
+    public record ManyExpensesRequest(IReadOnlyList<CreateExpenseRequest> Expenses);
 }

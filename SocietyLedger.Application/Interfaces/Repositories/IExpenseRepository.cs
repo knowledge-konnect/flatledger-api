@@ -8,7 +8,7 @@ namespace SocietyLedger.Application.Interfaces.Repositories
         Task<IEnumerable<ExpenseEntity>> GetBySocietyIdAsync(long societyId);
         Task<IEnumerable<ExpenseEntity>> GetByDateRangeAsync(long societyId, DateOnly startDate, DateOnly endDate);
         Task<IEnumerable<ExpenseEntity>> GetByCategoryAsync(long societyId, string categoryCode);
-        Task AddAsync(object entity);
+        Task AddRangeAsync(IEnumerable<object> entities);
         Task UpdateAsync(object entity);
         Task DeleteByPublicIdAsync(Guid publicId, long societyId, long userId);
         Task SaveChangesAsync();
